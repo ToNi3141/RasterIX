@@ -68,7 +68,6 @@ module RasterIX #(
     parameter STRB_WIDTH = DATA_WIDTH / 8,
     // Enable coalescing of the memory beats. This can significantly improve the throughput.
     parameter ENABLE_MEMORY_COALESCING = 1,
-
     // Configures the precision of the float calculations (interpolation of textures, depth, ...)
     // A lower value can significant reduce the logic consumption but can cause visible 
     // distortions in the rendered image.
@@ -83,6 +82,8 @@ module RasterIX #(
     // Enables the floating point interpolation. If this is disabled, it falls back
     // to the fix point interpolation
     parameter ENABLE_RASTERIZER_FLOAT_INTERPOLATION = 0,
+    // Enables the command/device-memory DMA between the host and the cores.
+    parameter ENABLE_FRAME_STREAMING_CORE = 1,
 
 
     localparam CMD_STREAM_WIDTH = 32,
@@ -180,7 +181,8 @@ module RasterIX #(
                 .STRB_WIDTH(STRB_WIDTH),
                 .RASTERIZER_FLOAT_PRECISION(RASTERIZER_FLOAT_PRECISION),
                 .RASTERIZER_FIXPOINT_PRECISION(RASTERIZER_FIXPOINT_PRECISION),
-                .ENABLE_RASTERIZER_FLOAT_INTERPOLATION(ENABLE_RASTERIZER_FLOAT_INTERPOLATION)
+                .ENABLE_RASTERIZER_FLOAT_INTERPOLATION(ENABLE_RASTERIZER_FLOAT_INTERPOLATION),
+                .ENABLE_FRAME_STREAMING_CORE(ENABLE_FRAME_STREAMING_CORE)
             ) rixif (
                 .aclk(aclk),
                 .resetn(resetn),
@@ -265,7 +267,8 @@ module RasterIX #(
                 .RASTERIZER_FLOAT_PRECISION(RASTERIZER_FLOAT_PRECISION),
                 .RASTERIZER_FIXPOINT_PRECISION(RASTERIZER_FIXPOINT_PRECISION),
                 .ENABLE_RASTERIZER_FLOAT_INTERPOLATION(ENABLE_RASTERIZER_FLOAT_INTERPOLATION),
-                .ENABLE_MEMORY_COALESCING(ENABLE_MEMORY_COALESCING)
+                .ENABLE_MEMORY_COALESCING(ENABLE_MEMORY_COALESCING),
+                .ENABLE_FRAME_STREAMING_CORE(ENABLE_FRAME_STREAMING_CORE)
             ) rixef (
                 .aclk(aclk),
                 .resetn(resetn),

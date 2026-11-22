@@ -65,6 +65,8 @@ module RasterIX_EF #(
     // Enables the floating point interpolation. If this is disabled, it falls back
     // to the fix point interpolation
     parameter ENABLE_RASTERIZER_FLOAT_INTERPOLATION = 0,
+    // Bypass the host command/device-memory DMA when commands arrive from a DMA reader.
+    parameter ENABLE_FRAME_STREAMING_CORE = 1,
 
     localparam CMD_STREAM_WIDTH = 32,
     localparam FB_SIZE_IN_PIXEL_LG = 20
@@ -138,7 +140,8 @@ module RasterIX_EF #(
     output wire                             perfRasterizerStall
 );
     localparam ID_WIDTH_LOC = ID_WIDTH - 3;
-    localparam NRS = 6;
+    localparam CORE_XBAR_OFFSET = ENABLE_FRAME_STREAMING_CORE ? 1 : 0;
+    localparam NRS = 5 + ENABLE_FRAME_STREAMING_CORE;
 
     initial
     begin
@@ -336,6 +339,15 @@ module RasterIX_EF #(
     wire                                    common_axi_rvalid;
     wire                                    common_axi_rready;
 
+    wire                             cmd_axis_tvalid;
+    wire                             cmd_axis_tready;
+    wire                             cmd_axis_tlast;
+    wire [CMD_STREAM_WIDTH - 1 : 0]  cmd_axis_tdata;
+    wire                             dmaIdle;
+    wire                             renderCoreIdle;
+
+    generate
+        if (ENABLE_FRAME_STREAMING_CORE) begin : gen_frame_streaming
     axi_adapter #(
         .ADDR_WIDTH(ADDR_WIDTH),
         .M_DATA_WIDTH(DATA_WIDTH),
@@ -440,25 +452,6 @@ module RasterIX_EF #(
         .s_axi_rready(common_axi_rready)
     );
 
-    wire                             cmd_axis_tvalid;
-    wire                             cmd_axis_tready;
-    wire                             cmd_axis_tlast;
-    wire [CMD_STREAM_WIDTH - 1 : 0]  cmd_axis_tdata;
-    wire                             dmaIdle;
-    wire                             renderCoreIdle;
-
-    always @(posedge aclk)
-    begin
-        if (!resetn)
-        begin
-            idle <= 0;
-        end
-        else
-        begin
-            idle <= dmaIdle & renderCoreIdle;
-        end
-    end
-
     FrameStreamingCore #(
         .STREAM_WIDTH(CMD_STREAM_WIDTH),
         .ADDR_WIDTH(ADDR_WIDTH),
@@ -528,6 +521,55 @@ module RasterIX_EF #(
         .m_mem_axi_rvalid(common_axi_rvalid),
         .m_mem_axi_rready(common_axi_rready)
     );
+        end else begin : gen_direct_streaming
+            assign cmd_axis_tvalid = s_cmd_axis_tvalid;
+            assign cmd_axis_tlast = s_cmd_axis_tlast;
+            assign cmd_axis_tdata = s_cmd_axis_tdata;
+            assign s_cmd_axis_tready = cmd_axis_tready;
+            assign dmaIdle = 1'b1;
+
+            assign m_cmd_resp_axis_tvalid = 1'b0;
+            assign m_cmd_resp_axis_tlast = 1'b0;
+            assign m_cmd_resp_axis_tdata = {CMD_STREAM_WIDTH{1'b0}};
+
+            assign common_axi_awid = {ID_WIDTH_LOC{1'b0}};
+            assign common_axi_awaddr = {ADDR_WIDTH{1'b0}};
+            assign common_axi_awlen = 8'd0;
+            assign common_axi_awsize = 3'd0;
+            assign common_axi_awburst = 2'd0;
+            assign common_axi_awlock = 1'b0;
+            assign common_axi_awcache = 4'd0;
+            assign common_axi_awprot = 3'd0;
+            assign common_axi_awvalid = 1'b0;
+            assign common_axi_wdata = {CMD_STREAM_WIDTH{1'b0}};
+            assign common_axi_wstrb = {CMD_STREAM_STRB_WIDTH{1'b0}};
+            assign common_axi_wlast = 1'b0;
+            assign common_axi_wvalid = 1'b0;
+            assign common_axi_bready = 1'b0;
+            assign common_axi_arid = {ID_WIDTH_LOC{1'b0}};
+            assign common_axi_araddr = {ADDR_WIDTH{1'b0}};
+            assign common_axi_arlen = 8'd0;
+            assign common_axi_arsize = 3'd0;
+            assign common_axi_arburst = 2'd0;
+            assign common_axi_arlock = 1'b0;
+            assign common_axi_arcache = 4'd0;
+            assign common_axi_arprot = 3'd0;
+            assign common_axi_arvalid = 1'b0;
+            assign common_axi_rready = 1'b0;
+        end
+    endgenerate
+
+    always @(posedge aclk)
+    begin
+        if (!resetn)
+        begin
+            idle <= 0;
+        end
+        else
+        begin
+            idle <= dmaIdle & renderCoreIdle;
+        end
+    end
 
     RasterIXCoreEF #(
         .TEXTURE_PAGE_SIZE(TEXTURE_PAGE_SIZE),
@@ -563,161 +605,161 @@ module RasterIX_EF #(
         .fb_size(fb_size),
         .fb_swapped(fb_swapped),
 
-        .m_color_axi_awid(xbar_axi_awid[1 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_color_axi_awaddr(xbar_axi_awaddr[1 * ADDR_WIDTH +: ADDR_WIDTH]),
-        .m_color_axi_awlen(xbar_axi_awlen[1 * 8 +: 8]),
-        .m_color_axi_awsize(xbar_axi_awsize[1 * 3 +: 3]),
-        .m_color_axi_awburst(xbar_axi_awburst[1 * 2 +: 2]),
-        .m_color_axi_awlock(xbar_axi_awlock[1 * 1 +: 1]),
-        .m_color_axi_awcache(xbar_axi_awcache[1 * 4 +: 4]),
-        .m_color_axi_awprot(xbar_axi_awprot[1 * 3 +: 3]),
-        .m_color_axi_awvalid(xbar_axi_awvalid[1 * 1 +: 1]),
-        .m_color_axi_awready(xbar_axi_awready[1 * 1 +: 1]),
+        .m_color_axi_awid(xbar_axi_awid[(CORE_XBAR_OFFSET + 0) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_color_axi_awaddr(xbar_axi_awaddr[(CORE_XBAR_OFFSET + 0) * ADDR_WIDTH +: ADDR_WIDTH]),
+        .m_color_axi_awlen(xbar_axi_awlen[(CORE_XBAR_OFFSET + 0) * 8 +: 8]),
+        .m_color_axi_awsize(xbar_axi_awsize[(CORE_XBAR_OFFSET + 0) * 3 +: 3]),
+        .m_color_axi_awburst(xbar_axi_awburst[(CORE_XBAR_OFFSET + 0) * 2 +: 2]),
+        .m_color_axi_awlock(xbar_axi_awlock[CORE_XBAR_OFFSET + 0]),
+        .m_color_axi_awcache(xbar_axi_awcache[(CORE_XBAR_OFFSET + 0) * 4 +: 4]),
+        .m_color_axi_awprot(xbar_axi_awprot[(CORE_XBAR_OFFSET + 0) * 3 +: 3]),
+        .m_color_axi_awvalid(xbar_axi_awvalid[CORE_XBAR_OFFSET + 0]),
+        .m_color_axi_awready(xbar_axi_awready[CORE_XBAR_OFFSET + 0]),
 
-        .m_color_axi_wdata(xbar_axi_wdata[1 * DATA_WIDTH +: DATA_WIDTH]),
-        .m_color_axi_wstrb(xbar_axi_wstrb[1 * STRB_WIDTH +: STRB_WIDTH]),
-        .m_color_axi_wlast(xbar_axi_wlast[1 * 1 +: 1]),
-        .m_color_axi_wvalid(xbar_axi_wvalid[1 * 1 +: 1]),
-        .m_color_axi_wready(xbar_axi_wready[1 * 1 +: 1]),
+        .m_color_axi_wdata(xbar_axi_wdata[(CORE_XBAR_OFFSET + 0) * DATA_WIDTH +: DATA_WIDTH]),
+        .m_color_axi_wstrb(xbar_axi_wstrb[(CORE_XBAR_OFFSET + 0) * STRB_WIDTH +: STRB_WIDTH]),
+        .m_color_axi_wlast(xbar_axi_wlast[CORE_XBAR_OFFSET + 0]),
+        .m_color_axi_wvalid(xbar_axi_wvalid[CORE_XBAR_OFFSET + 0]),
+        .m_color_axi_wready(xbar_axi_wready[CORE_XBAR_OFFSET + 0]),
 
-        .m_color_axi_bid(xbar_axi_bid[1 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_color_axi_bresp(xbar_axi_bresp[1 * 2 +: 2]),
-        .m_color_axi_bvalid(xbar_axi_bvalid[1 * 1 +: 1]),
-        .m_color_axi_bready(xbar_axi_bready[1 * 1 +: 1]),
+        .m_color_axi_bid(xbar_axi_bid[(CORE_XBAR_OFFSET + 0) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_color_axi_bresp(xbar_axi_bresp[(CORE_XBAR_OFFSET + 0) * 2 +: 2]),
+        .m_color_axi_bvalid(xbar_axi_bvalid[CORE_XBAR_OFFSET + 0]),
+        .m_color_axi_bready(xbar_axi_bready[CORE_XBAR_OFFSET + 0]),
 
-        .m_color_axi_arid(xbar_axi_arid[1 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_color_axi_araddr(xbar_axi_araddr[1 * ADDR_WIDTH +: ADDR_WIDTH]),
-        .m_color_axi_arlen(xbar_axi_arlen[1 * 8 +: 8]),
-        .m_color_axi_arsize(xbar_axi_arsize[1 * 3 +: 3]),
-        .m_color_axi_arburst(xbar_axi_arburst[1 * 2 +: 2]),
-        .m_color_axi_arlock(xbar_axi_arlock[1 * 1 +: 1]),
-        .m_color_axi_arcache(xbar_axi_arcache[1 * 4 +: 4]),
-        .m_color_axi_arprot(xbar_axi_arprot[1 * 3 +: 3]),
-        .m_color_axi_arvalid(xbar_axi_arvalid[1 * 1 +: 1]),
-        .m_color_axi_arready(xbar_axi_arready[1 * 1 +: 1]),
+        .m_color_axi_arid(xbar_axi_arid[(CORE_XBAR_OFFSET + 0) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_color_axi_araddr(xbar_axi_araddr[(CORE_XBAR_OFFSET + 0) * ADDR_WIDTH +: ADDR_WIDTH]),
+        .m_color_axi_arlen(xbar_axi_arlen[(CORE_XBAR_OFFSET + 0) * 8 +: 8]),
+        .m_color_axi_arsize(xbar_axi_arsize[(CORE_XBAR_OFFSET + 0) * 3 +: 3]),
+        .m_color_axi_arburst(xbar_axi_arburst[(CORE_XBAR_OFFSET + 0) * 2 +: 2]),
+        .m_color_axi_arlock(xbar_axi_arlock[CORE_XBAR_OFFSET + 0]),
+        .m_color_axi_arcache(xbar_axi_arcache[(CORE_XBAR_OFFSET + 0) * 4 +: 4]),
+        .m_color_axi_arprot(xbar_axi_arprot[(CORE_XBAR_OFFSET + 0) * 3 +: 3]),
+        .m_color_axi_arvalid(xbar_axi_arvalid[CORE_XBAR_OFFSET + 0]),
+        .m_color_axi_arready(xbar_axi_arready[CORE_XBAR_OFFSET + 0]),
 
-        .m_color_axi_rid(xbar_axi_rid[1 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_color_axi_rdata(xbar_axi_rdata[1 * DATA_WIDTH +: DATA_WIDTH]),
-        .m_color_axi_rresp(xbar_axi_rresp[1 * 2 +: 2]),
-        .m_color_axi_rlast(xbar_axi_rlast[1 * 1 +: 1]),
-        .m_color_axi_rvalid(xbar_axi_rvalid[1 * 1 +: 1]),
-        .m_color_axi_rready(xbar_axi_rready[1 * 1 +: 1]),
+        .m_color_axi_rid(xbar_axi_rid[(CORE_XBAR_OFFSET + 0) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_color_axi_rdata(xbar_axi_rdata[(CORE_XBAR_OFFSET + 0) * DATA_WIDTH +: DATA_WIDTH]),
+        .m_color_axi_rresp(xbar_axi_rresp[(CORE_XBAR_OFFSET + 0) * 2 +: 2]),
+        .m_color_axi_rlast(xbar_axi_rlast[CORE_XBAR_OFFSET + 0]),
+        .m_color_axi_rvalid(xbar_axi_rvalid[CORE_XBAR_OFFSET + 0]),
+        .m_color_axi_rready(xbar_axi_rready[CORE_XBAR_OFFSET + 0]),
 
-        .m_depth_axi_awid(xbar_axi_awid[2 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_depth_axi_awaddr(xbar_axi_awaddr[2 * ADDR_WIDTH +: ADDR_WIDTH]),
-        .m_depth_axi_awlen(xbar_axi_awlen[2 * 8 +: 8]),
-        .m_depth_axi_awsize(xbar_axi_awsize[2 * 3 +: 3]),
-        .m_depth_axi_awburst(xbar_axi_awburst[2 * 2 +: 2]),
-        .m_depth_axi_awlock(xbar_axi_awlock[2 * 1 +: 1]),
-        .m_depth_axi_awcache(xbar_axi_awcache[2 * 4 +: 4]),
-        .m_depth_axi_awprot(xbar_axi_awprot[2 * 3 +: 3]),
-        .m_depth_axi_awvalid(xbar_axi_awvalid[2 * 1 +: 1]),
-        .m_depth_axi_awready(xbar_axi_awready[2 * 1 +: 1]),
+        .m_depth_axi_awid(xbar_axi_awid[(CORE_XBAR_OFFSET + 1) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_depth_axi_awaddr(xbar_axi_awaddr[(CORE_XBAR_OFFSET + 1) * ADDR_WIDTH +: ADDR_WIDTH]),
+        .m_depth_axi_awlen(xbar_axi_awlen[(CORE_XBAR_OFFSET + 1) * 8 +: 8]),
+        .m_depth_axi_awsize(xbar_axi_awsize[(CORE_XBAR_OFFSET + 1) * 3 +: 3]),
+        .m_depth_axi_awburst(xbar_axi_awburst[(CORE_XBAR_OFFSET + 1) * 2 +: 2]),
+        .m_depth_axi_awlock(xbar_axi_awlock[CORE_XBAR_OFFSET + 1]),
+        .m_depth_axi_awcache(xbar_axi_awcache[(CORE_XBAR_OFFSET + 1) * 4 +: 4]),
+        .m_depth_axi_awprot(xbar_axi_awprot[(CORE_XBAR_OFFSET + 1) * 3 +: 3]),
+        .m_depth_axi_awvalid(xbar_axi_awvalid[CORE_XBAR_OFFSET + 1]),
+        .m_depth_axi_awready(xbar_axi_awready[CORE_XBAR_OFFSET + 1]),
 
-        .m_depth_axi_wdata(xbar_axi_wdata[2 * DATA_WIDTH +: DATA_WIDTH]),
-        .m_depth_axi_wstrb(xbar_axi_wstrb[2 * STRB_WIDTH +: STRB_WIDTH]),
-        .m_depth_axi_wlast(xbar_axi_wlast[2 * 1 +: 1]),
-        .m_depth_axi_wvalid(xbar_axi_wvalid[2 * 1 +: 1]),
-        .m_depth_axi_wready(xbar_axi_wready[2 * 1 +: 1]),
+        .m_depth_axi_wdata(xbar_axi_wdata[(CORE_XBAR_OFFSET + 1) * DATA_WIDTH +: DATA_WIDTH]),
+        .m_depth_axi_wstrb(xbar_axi_wstrb[(CORE_XBAR_OFFSET + 1) * STRB_WIDTH +: STRB_WIDTH]),
+        .m_depth_axi_wlast(xbar_axi_wlast[CORE_XBAR_OFFSET + 1]),
+        .m_depth_axi_wvalid(xbar_axi_wvalid[CORE_XBAR_OFFSET + 1]),
+        .m_depth_axi_wready(xbar_axi_wready[CORE_XBAR_OFFSET + 1]),
 
-        .m_depth_axi_bid(xbar_axi_bid[2 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_depth_axi_bresp(xbar_axi_bresp[2 * 2 +: 2]),
-        .m_depth_axi_bvalid(xbar_axi_bvalid[2 * 1 +: 1]),
-        .m_depth_axi_bready(xbar_axi_bready[2 * 1 +: 1]),
+        .m_depth_axi_bid(xbar_axi_bid[(CORE_XBAR_OFFSET + 1) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_depth_axi_bresp(xbar_axi_bresp[(CORE_XBAR_OFFSET + 1) * 2 +: 2]),
+        .m_depth_axi_bvalid(xbar_axi_bvalid[CORE_XBAR_OFFSET + 1]),
+        .m_depth_axi_bready(xbar_axi_bready[CORE_XBAR_OFFSET + 1]),
 
-        .m_depth_axi_arid(xbar_axi_arid[2 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_depth_axi_araddr(xbar_axi_araddr[2 * ADDR_WIDTH +: ADDR_WIDTH]),
-        .m_depth_axi_arlen(xbar_axi_arlen[2 * 8 +: 8]),
-        .m_depth_axi_arsize(xbar_axi_arsize[2 * 3 +: 3]),
-        .m_depth_axi_arburst(xbar_axi_arburst[2 * 2 +: 2]),
-        .m_depth_axi_arlock(xbar_axi_arlock[2 * 1 +: 1]),
-        .m_depth_axi_arcache(xbar_axi_arcache[2 * 4 +: 4]),
-        .m_depth_axi_arprot(xbar_axi_arprot[2 * 3 +: 3]),
-        .m_depth_axi_arvalid(xbar_axi_arvalid[2 * 1 +: 1]),
-        .m_depth_axi_arready(xbar_axi_arready[2 * 1 +: 1]),
+        .m_depth_axi_arid(xbar_axi_arid[(CORE_XBAR_OFFSET + 1) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_depth_axi_araddr(xbar_axi_araddr[(CORE_XBAR_OFFSET + 1) * ADDR_WIDTH +: ADDR_WIDTH]),
+        .m_depth_axi_arlen(xbar_axi_arlen[(CORE_XBAR_OFFSET + 1) * 8 +: 8]),
+        .m_depth_axi_arsize(xbar_axi_arsize[(CORE_XBAR_OFFSET + 1) * 3 +: 3]),
+        .m_depth_axi_arburst(xbar_axi_arburst[(CORE_XBAR_OFFSET + 1) * 2 +: 2]),
+        .m_depth_axi_arlock(xbar_axi_arlock[CORE_XBAR_OFFSET + 1]),
+        .m_depth_axi_arcache(xbar_axi_arcache[(CORE_XBAR_OFFSET + 1) * 4 +: 4]),
+        .m_depth_axi_arprot(xbar_axi_arprot[(CORE_XBAR_OFFSET + 1) * 3 +: 3]),
+        .m_depth_axi_arvalid(xbar_axi_arvalid[CORE_XBAR_OFFSET + 1]),
+        .m_depth_axi_arready(xbar_axi_arready[CORE_XBAR_OFFSET + 1]),
 
-        .m_depth_axi_rid(xbar_axi_rid[2 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_depth_axi_rdata(xbar_axi_rdata[2 * DATA_WIDTH +: DATA_WIDTH]),
-        .m_depth_axi_rresp(xbar_axi_rresp[2 * 2 +: 2]),
-        .m_depth_axi_rlast(xbar_axi_rlast[2 * 1 +: 1]),
-        .m_depth_axi_rvalid(xbar_axi_rvalid[2 * 1 +: 1]),
-        .m_depth_axi_rready(xbar_axi_rready[2 * 1 +: 1]),
+        .m_depth_axi_rid(xbar_axi_rid[(CORE_XBAR_OFFSET + 1) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_depth_axi_rdata(xbar_axi_rdata[(CORE_XBAR_OFFSET + 1) * DATA_WIDTH +: DATA_WIDTH]),
+        .m_depth_axi_rresp(xbar_axi_rresp[(CORE_XBAR_OFFSET + 1) * 2 +: 2]),
+        .m_depth_axi_rlast(xbar_axi_rlast[CORE_XBAR_OFFSET + 1]),
+        .m_depth_axi_rvalid(xbar_axi_rvalid[CORE_XBAR_OFFSET + 1]),
+        .m_depth_axi_rready(xbar_axi_rready[CORE_XBAR_OFFSET + 1]),
 
-        .m_stencil_axi_awid(xbar_axi_awid[3 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_stencil_axi_awaddr(xbar_axi_awaddr[3 * ADDR_WIDTH +: ADDR_WIDTH]),
-        .m_stencil_axi_awlen(xbar_axi_awlen[3 * 8 +: 8]),
-        .m_stencil_axi_awsize(xbar_axi_awsize[3 * 3 +: 3]),
-        .m_stencil_axi_awburst(xbar_axi_awburst[3 * 2 +: 2]),
-        .m_stencil_axi_awlock(xbar_axi_awlock[3 * 1 +: 1]),
-        .m_stencil_axi_awcache(xbar_axi_awcache[3 * 4 +: 4]),
-        .m_stencil_axi_awprot(xbar_axi_awprot[3 * 3 +: 3]),
-        .m_stencil_axi_awvalid(xbar_axi_awvalid[3 * 1 +: 1]),
-        .m_stencil_axi_awready(xbar_axi_awready[3 * 1 +: 1]),
+        .m_stencil_axi_awid(xbar_axi_awid[(CORE_XBAR_OFFSET + 2) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_stencil_axi_awaddr(xbar_axi_awaddr[(CORE_XBAR_OFFSET + 2) * ADDR_WIDTH +: ADDR_WIDTH]),
+        .m_stencil_axi_awlen(xbar_axi_awlen[(CORE_XBAR_OFFSET + 2) * 8 +: 8]),
+        .m_stencil_axi_awsize(xbar_axi_awsize[(CORE_XBAR_OFFSET + 2) * 3 +: 3]),
+        .m_stencil_axi_awburst(xbar_axi_awburst[(CORE_XBAR_OFFSET + 2) * 2 +: 2]),
+        .m_stencil_axi_awlock(xbar_axi_awlock[CORE_XBAR_OFFSET + 2]),
+        .m_stencil_axi_awcache(xbar_axi_awcache[(CORE_XBAR_OFFSET + 2) * 4 +: 4]),
+        .m_stencil_axi_awprot(xbar_axi_awprot[(CORE_XBAR_OFFSET + 2) * 3 +: 3]),
+        .m_stencil_axi_awvalid(xbar_axi_awvalid[CORE_XBAR_OFFSET + 2]),
+        .m_stencil_axi_awready(xbar_axi_awready[CORE_XBAR_OFFSET + 2]),
 
-        .m_stencil_axi_wdata(xbar_axi_wdata[3 * DATA_WIDTH +: DATA_WIDTH]),
-        .m_stencil_axi_wstrb(xbar_axi_wstrb[3 * STRB_WIDTH +: STRB_WIDTH]),
-        .m_stencil_axi_wlast(xbar_axi_wlast[3 * 1 +: 1]),
-        .m_stencil_axi_wvalid(xbar_axi_wvalid[3 * 1 +: 1]),
-        .m_stencil_axi_wready(xbar_axi_wready[3 * 1 +: 1]),
+        .m_stencil_axi_wdata(xbar_axi_wdata[(CORE_XBAR_OFFSET + 2) * DATA_WIDTH +: DATA_WIDTH]),
+        .m_stencil_axi_wstrb(xbar_axi_wstrb[(CORE_XBAR_OFFSET + 2) * STRB_WIDTH +: STRB_WIDTH]),
+        .m_stencil_axi_wlast(xbar_axi_wlast[CORE_XBAR_OFFSET + 2]),
+        .m_stencil_axi_wvalid(xbar_axi_wvalid[CORE_XBAR_OFFSET + 2]),
+        .m_stencil_axi_wready(xbar_axi_wready[CORE_XBAR_OFFSET + 2]),
 
-        .m_stencil_axi_bid(xbar_axi_bid[3 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_stencil_axi_bresp(xbar_axi_bresp[3 * 2 +: 2]),
-        .m_stencil_axi_bvalid(xbar_axi_bvalid[3 * 1 +: 1]),
-        .m_stencil_axi_bready(xbar_axi_bready[3 * 1 +: 1]),
+        .m_stencil_axi_bid(xbar_axi_bid[(CORE_XBAR_OFFSET + 2) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_stencil_axi_bresp(xbar_axi_bresp[(CORE_XBAR_OFFSET + 2) * 2 +: 2]),
+        .m_stencil_axi_bvalid(xbar_axi_bvalid[CORE_XBAR_OFFSET + 2]),
+        .m_stencil_axi_bready(xbar_axi_bready[CORE_XBAR_OFFSET + 2]),
 
-        .m_stencil_axi_arid(xbar_axi_arid[3 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_stencil_axi_araddr(xbar_axi_araddr[3 * ADDR_WIDTH +: ADDR_WIDTH]),
-        .m_stencil_axi_arlen(xbar_axi_arlen[3 * 8 +: 8]),
-        .m_stencil_axi_arsize(xbar_axi_arsize[3 * 3 +: 3]),
-        .m_stencil_axi_arburst(xbar_axi_arburst[3 * 2 +: 2]),
-        .m_stencil_axi_arlock(xbar_axi_arlock[3 * 1 +: 1]),
-        .m_stencil_axi_arcache(xbar_axi_arcache[3 * 4 +: 4]),
-        .m_stencil_axi_arprot(xbar_axi_arprot[3 * 3 +: 3]),
-        .m_stencil_axi_arvalid(xbar_axi_arvalid[3 * 1 +: 1]),
-        .m_stencil_axi_arready(xbar_axi_arready[3 * 1 +: 1]),
+        .m_stencil_axi_arid(xbar_axi_arid[(CORE_XBAR_OFFSET + 2) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_stencil_axi_araddr(xbar_axi_araddr[(CORE_XBAR_OFFSET + 2) * ADDR_WIDTH +: ADDR_WIDTH]),
+        .m_stencil_axi_arlen(xbar_axi_arlen[(CORE_XBAR_OFFSET + 2) * 8 +: 8]),
+        .m_stencil_axi_arsize(xbar_axi_arsize[(CORE_XBAR_OFFSET + 2) * 3 +: 3]),
+        .m_stencil_axi_arburst(xbar_axi_arburst[(CORE_XBAR_OFFSET + 2) * 2 +: 2]),
+        .m_stencil_axi_arlock(xbar_axi_arlock[CORE_XBAR_OFFSET + 2]),
+        .m_stencil_axi_arcache(xbar_axi_arcache[(CORE_XBAR_OFFSET + 2) * 4 +: 4]),
+        .m_stencil_axi_arprot(xbar_axi_arprot[(CORE_XBAR_OFFSET + 2) * 3 +: 3]),
+        .m_stencil_axi_arvalid(xbar_axi_arvalid[CORE_XBAR_OFFSET + 2]),
+        .m_stencil_axi_arready(xbar_axi_arready[CORE_XBAR_OFFSET + 2]),
 
-        .m_stencil_axi_rid(xbar_axi_rid[3 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_stencil_axi_rdata(xbar_axi_rdata[3 * DATA_WIDTH +: DATA_WIDTH]),
-        .m_stencil_axi_rresp(xbar_axi_rresp[3 * 2 +: 2]),
-        .m_stencil_axi_rlast(xbar_axi_rlast[3 * 1 +: 1]),
-        .m_stencil_axi_rvalid(xbar_axi_rvalid[3 * 1 +: 1]),
-        .m_stencil_axi_rready(xbar_axi_rready[3 * 1 +: 1]),
+        .m_stencil_axi_rid(xbar_axi_rid[(CORE_XBAR_OFFSET + 2) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_stencil_axi_rdata(xbar_axi_rdata[(CORE_XBAR_OFFSET + 2) * DATA_WIDTH +: DATA_WIDTH]),
+        .m_stencil_axi_rresp(xbar_axi_rresp[(CORE_XBAR_OFFSET + 2) * 2 +: 2]),
+        .m_stencil_axi_rlast(xbar_axi_rlast[CORE_XBAR_OFFSET + 2]),
+        .m_stencil_axi_rvalid(xbar_axi_rvalid[CORE_XBAR_OFFSET + 2]),
+        .m_stencil_axi_rready(xbar_axi_rready[CORE_XBAR_OFFSET + 2]),
 
-        .m_tmu0_axi_arid(xbar_axi_arid[4 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_tmu0_axi_araddr(xbar_axi_araddr[4 * ADDR_WIDTH +: ADDR_WIDTH]),
-        .m_tmu0_axi_arlen(xbar_axi_arlen[4 * 8 +: 8]),
-        .m_tmu0_axi_arsize(xbar_axi_arsize[4 * 3 +: 3]),
-        .m_tmu0_axi_arburst(xbar_axi_arburst[4 * 2 +: 2]),
-        .m_tmu0_axi_arlock(xbar_axi_arlock[4 * 1 +: 1]),
-        .m_tmu0_axi_arcache(xbar_axi_arcache[4 * 4 +: 4]),
-        .m_tmu0_axi_arprot(xbar_axi_arprot[4 * 3 +: 3]),
-        .m_tmu0_axi_arvalid(xbar_axi_arvalid[4 * 1 +: 1]),
-        .m_tmu0_axi_arready(xbar_axi_arready[4 * 1 +: 1]),
+        .m_tmu0_axi_arid(xbar_axi_arid[(CORE_XBAR_OFFSET + 3) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_tmu0_axi_araddr(xbar_axi_araddr[(CORE_XBAR_OFFSET + 3) * ADDR_WIDTH +: ADDR_WIDTH]),
+        .m_tmu0_axi_arlen(xbar_axi_arlen[(CORE_XBAR_OFFSET + 3) * 8 +: 8]),
+        .m_tmu0_axi_arsize(xbar_axi_arsize[(CORE_XBAR_OFFSET + 3) * 3 +: 3]),
+        .m_tmu0_axi_arburst(xbar_axi_arburst[(CORE_XBAR_OFFSET + 3) * 2 +: 2]),
+        .m_tmu0_axi_arlock(xbar_axi_arlock[CORE_XBAR_OFFSET + 3]),
+        .m_tmu0_axi_arcache(xbar_axi_arcache[(CORE_XBAR_OFFSET + 3) * 4 +: 4]),
+        .m_tmu0_axi_arprot(xbar_axi_arprot[(CORE_XBAR_OFFSET + 3) * 3 +: 3]),
+        .m_tmu0_axi_arvalid(xbar_axi_arvalid[CORE_XBAR_OFFSET + 3]),
+        .m_tmu0_axi_arready(xbar_axi_arready[CORE_XBAR_OFFSET + 3]),
 
-        .m_tmu0_axi_rid(xbar_axi_rid[4 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_tmu0_axi_rdata(xbar_axi_rdata[4 * DATA_WIDTH +: DATA_WIDTH]),
-        .m_tmu0_axi_rresp(xbar_axi_rresp[4 * 2 +: 2]),
-        .m_tmu0_axi_rlast(xbar_axi_rlast[4 * 1 +: 1]),
-        .m_tmu0_axi_rvalid(xbar_axi_rvalid[4 * 1 +: 1]),
-        .m_tmu0_axi_rready(xbar_axi_rready[4 * 1 +: 1]),
+        .m_tmu0_axi_rid(xbar_axi_rid[(CORE_XBAR_OFFSET + 3) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_tmu0_axi_rdata(xbar_axi_rdata[(CORE_XBAR_OFFSET + 3) * DATA_WIDTH +: DATA_WIDTH]),
+        .m_tmu0_axi_rresp(xbar_axi_rresp[(CORE_XBAR_OFFSET + 3) * 2 +: 2]),
+        .m_tmu0_axi_rlast(xbar_axi_rlast[CORE_XBAR_OFFSET + 3]),
+        .m_tmu0_axi_rvalid(xbar_axi_rvalid[CORE_XBAR_OFFSET + 3]),
+        .m_tmu0_axi_rready(xbar_axi_rready[CORE_XBAR_OFFSET + 3]),
 
-        .m_tmu1_axi_arid(xbar_axi_arid[5 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_tmu1_axi_araddr(xbar_axi_araddr[5 * ADDR_WIDTH +: ADDR_WIDTH]),
-        .m_tmu1_axi_arlen(xbar_axi_arlen[5 * 8 +: 8]),
-        .m_tmu1_axi_arsize(xbar_axi_arsize[5 * 3 +: 3]),
-        .m_tmu1_axi_arburst(xbar_axi_arburst[5 * 2 +: 2]),
-        .m_tmu1_axi_arlock(xbar_axi_arlock[5 * 1 +: 1]),
-        .m_tmu1_axi_arcache(xbar_axi_arcache[5 * 4 +: 4]),
-        .m_tmu1_axi_arprot(xbar_axi_arprot[5 * 3 +: 3]),
-        .m_tmu1_axi_arvalid(xbar_axi_arvalid[5 * 1 +: 1]),
-        .m_tmu1_axi_arready(xbar_axi_arready[5 * 1 +: 1]),
+        .m_tmu1_axi_arid(xbar_axi_arid[(CORE_XBAR_OFFSET + 4) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_tmu1_axi_araddr(xbar_axi_araddr[(CORE_XBAR_OFFSET + 4) * ADDR_WIDTH +: ADDR_WIDTH]),
+        .m_tmu1_axi_arlen(xbar_axi_arlen[(CORE_XBAR_OFFSET + 4) * 8 +: 8]),
+        .m_tmu1_axi_arsize(xbar_axi_arsize[(CORE_XBAR_OFFSET + 4) * 3 +: 3]),
+        .m_tmu1_axi_arburst(xbar_axi_arburst[(CORE_XBAR_OFFSET + 4) * 2 +: 2]),
+        .m_tmu1_axi_arlock(xbar_axi_arlock[CORE_XBAR_OFFSET + 4]),
+        .m_tmu1_axi_arcache(xbar_axi_arcache[(CORE_XBAR_OFFSET + 4) * 4 +: 4]),
+        .m_tmu1_axi_arprot(xbar_axi_arprot[(CORE_XBAR_OFFSET + 4) * 3 +: 3]),
+        .m_tmu1_axi_arvalid(xbar_axi_arvalid[CORE_XBAR_OFFSET + 4]),
+        .m_tmu1_axi_arready(xbar_axi_arready[CORE_XBAR_OFFSET + 4]),
 
-        .m_tmu1_axi_rid(xbar_axi_rid[5 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_tmu1_axi_rdata(xbar_axi_rdata[5 * DATA_WIDTH +: DATA_WIDTH]),
-        .m_tmu1_axi_rresp(xbar_axi_rresp[5 * 2 +: 2]),
-        .m_tmu1_axi_rlast(xbar_axi_rlast[5 * 1 +: 1]),
-        .m_tmu1_axi_rvalid(xbar_axi_rvalid[5 * 1 +: 1]),
-        .m_tmu1_axi_rready(xbar_axi_rready[5 * 1 +: 1]),
+        .m_tmu1_axi_rid(xbar_axi_rid[(CORE_XBAR_OFFSET + 4) * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_tmu1_axi_rdata(xbar_axi_rdata[(CORE_XBAR_OFFSET + 4) * DATA_WIDTH +: DATA_WIDTH]),
+        .m_tmu1_axi_rresp(xbar_axi_rresp[(CORE_XBAR_OFFSET + 4) * 2 +: 2]),
+        .m_tmu1_axi_rlast(xbar_axi_rlast[CORE_XBAR_OFFSET + 4]),
+        .m_tmu1_axi_rvalid(xbar_axi_rvalid[CORE_XBAR_OFFSET + 4]),
+        .m_tmu1_axi_rready(xbar_axi_rready[CORE_XBAR_OFFSET + 4]),
 
         .idle(renderCoreIdle),
 
@@ -731,34 +773,34 @@ module RasterIX_EF #(
     reg tmpOne = 1;
     reg tmpZero = 0;
 
-    assign xbar_axi_awid[4 * ID_WIDTH_LOC +: ID_WIDTH_LOC] = { ID_WIDTH_LOC { tmpZero } };
-    assign xbar_axi_awaddr[4 * ADDR_WIDTH +: ADDR_WIDTH] = { ADDR_WIDTH { tmpZero } };
-    assign xbar_axi_awlen[4 * 8 +: 8] = { 8 { tmpZero } };
-    assign xbar_axi_awsize[4 * 3 +: 3] = { 3 { tmpZero } };
-    assign xbar_axi_awburst[4 * 2 +: 2] = { 2 { tmpZero } };
-    assign xbar_axi_awlock[4 * 1 +: 1] = tmpZero;
-    assign xbar_axi_awcache[4 * 4 +: 4] = { 4 { tmpZero } };
-    assign xbar_axi_awprot[4 * 3 +: 3] = { 3 { tmpZero } };
-    assign xbar_axi_awvalid[4 * 1 +: 1] = tmpZero;
-    assign xbar_axi_wdata[4 * DATA_WIDTH +: DATA_WIDTH] = { DATA_WIDTH { tmpZero } };
-    assign xbar_axi_wstrb[4 * STRB_WIDTH +: STRB_WIDTH] = { STRB_WIDTH { tmpZero } };
-    assign xbar_axi_wlast[4 * 1 +: 1] = tmpZero;
-    assign xbar_axi_wvalid[4 * 1 +: 1] = tmpZero;
-    assign xbar_axi_bready[4 * 1 +: 1] = tmpZero;
+    assign xbar_axi_awid[(CORE_XBAR_OFFSET + 3) * ID_WIDTH_LOC +: ID_WIDTH_LOC] = { ID_WIDTH_LOC { tmpZero } };
+    assign xbar_axi_awaddr[(CORE_XBAR_OFFSET + 3) * ADDR_WIDTH +: ADDR_WIDTH] = { ADDR_WIDTH { tmpZero } };
+    assign xbar_axi_awlen[(CORE_XBAR_OFFSET + 3) * 8 +: 8] = { 8 { tmpZero } };
+    assign xbar_axi_awsize[(CORE_XBAR_OFFSET + 3) * 3 +: 3] = { 3 { tmpZero } };
+    assign xbar_axi_awburst[(CORE_XBAR_OFFSET + 3) * 2 +: 2] = { 2 { tmpZero } };
+    assign xbar_axi_awlock[CORE_XBAR_OFFSET + 3] = tmpZero;
+    assign xbar_axi_awcache[(CORE_XBAR_OFFSET + 3) * 4 +: 4] = { 4 { tmpZero } };
+    assign xbar_axi_awprot[(CORE_XBAR_OFFSET + 3) * 3 +: 3] = { 3 { tmpZero } };
+    assign xbar_axi_awvalid[CORE_XBAR_OFFSET + 3] = tmpZero;
+    assign xbar_axi_wdata[(CORE_XBAR_OFFSET + 3) * DATA_WIDTH +: DATA_WIDTH] = { DATA_WIDTH { tmpZero } };
+    assign xbar_axi_wstrb[(CORE_XBAR_OFFSET + 3) * STRB_WIDTH +: STRB_WIDTH] = { STRB_WIDTH { tmpZero } };
+    assign xbar_axi_wlast[CORE_XBAR_OFFSET + 3] = tmpZero;
+    assign xbar_axi_wvalid[CORE_XBAR_OFFSET + 3] = tmpZero;
+    assign xbar_axi_bready[CORE_XBAR_OFFSET + 3] = tmpZero;
 
-    assign xbar_axi_awid[5 * ID_WIDTH_LOC +: ID_WIDTH_LOC] = { ID_WIDTH_LOC { tmpZero } };
-    assign xbar_axi_awaddr[5 * ADDR_WIDTH +: ADDR_WIDTH] = { ADDR_WIDTH { tmpZero } };
-    assign xbar_axi_awlen[5 * 8 +: 8] = { 8 { tmpZero } };
-    assign xbar_axi_awsize[5 * 3 +: 3] = { 3 { tmpZero } };
-    assign xbar_axi_awburst[5 * 2 +: 2] = { 2 { tmpZero } };
-    assign xbar_axi_awlock[5 * 1 +: 1] = tmpZero;
-    assign xbar_axi_awcache[5 * 4 +: 4] = { 4 { tmpZero } };
-    assign xbar_axi_awprot[5 * 3 +: 3] = { 3 { tmpZero } };
-    assign xbar_axi_awvalid[5 * 1 +: 1] = tmpZero;
-    assign xbar_axi_wdata[5 * DATA_WIDTH +: DATA_WIDTH] = { DATA_WIDTH { tmpZero } };
-    assign xbar_axi_wstrb[5 * STRB_WIDTH +: STRB_WIDTH] = { STRB_WIDTH { tmpZero } };
-    assign xbar_axi_wlast[5 * 1 +: 1] = tmpZero;
-    assign xbar_axi_wvalid[5 * 1 +: 1] = tmpZero;
-    assign xbar_axi_bready[5 * 1 +: 1] = tmpZero;
+    assign xbar_axi_awid[(CORE_XBAR_OFFSET + 4) * ID_WIDTH_LOC +: ID_WIDTH_LOC] = { ID_WIDTH_LOC { tmpZero } };
+    assign xbar_axi_awaddr[(CORE_XBAR_OFFSET + 4) * ADDR_WIDTH +: ADDR_WIDTH] = { ADDR_WIDTH { tmpZero } };
+    assign xbar_axi_awlen[(CORE_XBAR_OFFSET + 4) * 8 +: 8] = { 8 { tmpZero } };
+    assign xbar_axi_awsize[(CORE_XBAR_OFFSET + 4) * 3 +: 3] = { 3 { tmpZero } };
+    assign xbar_axi_awburst[(CORE_XBAR_OFFSET + 4) * 2 +: 2] = { 2 { tmpZero } };
+    assign xbar_axi_awlock[CORE_XBAR_OFFSET + 4] = tmpZero;
+    assign xbar_axi_awcache[(CORE_XBAR_OFFSET + 4) * 4 +: 4] = { 4 { tmpZero } };
+    assign xbar_axi_awprot[(CORE_XBAR_OFFSET + 4) * 3 +: 3] = { 3 { tmpZero } };
+    assign xbar_axi_awvalid[CORE_XBAR_OFFSET + 4] = tmpZero;
+    assign xbar_axi_wdata[(CORE_XBAR_OFFSET + 4) * DATA_WIDTH +: DATA_WIDTH] = { DATA_WIDTH { tmpZero } };
+    assign xbar_axi_wstrb[(CORE_XBAR_OFFSET + 4) * STRB_WIDTH +: STRB_WIDTH] = { STRB_WIDTH { tmpZero } };
+    assign xbar_axi_wlast[CORE_XBAR_OFFSET + 4] = tmpZero;
+    assign xbar_axi_wvalid[CORE_XBAR_OFFSET + 4] = tmpZero;
+    assign xbar_axi_bready[CORE_XBAR_OFFSET + 4] = tmpZero;
 
 endmodule

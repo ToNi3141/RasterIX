@@ -294,6 +294,7 @@ The public [`RasterIX` wrapper](rtl/RasterIX/RasterIX.v) exposes these parameter
 | `TEXTURE_BUFFER_MAX_TEXTURE_SIZE` | Full on-chip texture-buffer maximum; **must equal** the software maximum when full texture-buffer mode is used. |
 | `IF_FRAMEBUFFER_SIZE_IN_PIXEL_LG` | Internal framebuffer capacity; **must equal** the software setting when `VARIANT="if"`. Ignored in `VARIANT="ef"`. |
 | `ENABLE_TEXTURE_CACHE`, `TEXTURE_CACHE_SIZE` | Uses a texture cache when enabled and disables the texture buffer. Depending on the texture cache size it uses typically only a fraction of on chip memory compared to the texture buffer. But can slowdown the rendering. |
+| `ENABLE_FRAME_STREAMING_CORE` | Enables the command and device-memory transfer engine. Enabled by default for the existing framed transfer protocol. When disabled, the command AXI-Stream connects directly to the render core and the transfer engine's AXI master is removed. The platform must provide its own display-list DMA and device-memory access path. The command response stream is inactive in this mode. |
 | `ENABLE_TEXTURE_FILTERING`, `ENABLE_FOG`, `ENABLE_DEPTH_BUFFER`, `ENABLE_STENCIL_BUFFER` | Enable corresponding hardware features. Configure the driver/application to use only supported features. |
 | `ENABLE_MEMORY_COALESCING` | Coalesces memory transactions. Enabling this can dramatically improve the rendering speed with the `VARIANT="ef"` config. |
 | `ADDR_WIDTH`, `ID_WIDTH`, `DATA_WIDTH`, `STRB_WIDTH` | AXI address, ID, data, and byte-strobe widths; must match the attached interconnect. |
@@ -315,7 +316,7 @@ The following diagram is a conceptual overview of the FPGA rendering path. It is
 
 | Stage | Work |
 |---|---|
-| Frame Streaming Core | On chip data management. Receives the data from the driver encapsulated in frames, and depending on the frame stores data to memory, reads data from memory or streams data to the render core. |
+| Frame Streaming Core | Present when `ENABLE_FRAME_STREAMING_CORE` is enabled. Provides on-chip data management: it receives framed driver data and stores to memory, reads from memory, or streams to the render core. |
 | Command Parser | Control unit of the render core. Writes registers, configures the rasterizer, ... basically controlls the core. |
 | Rasterizer | Rasterizes triangles by using an edge walk algorithm with baryzentric coordinates. |
 | Broadcast | Broadcasts the data from the rasterizer to the main pipeline and to the different Framebuffer Readers. |
@@ -353,7 +354,7 @@ The texture address space is paged. `TextureMMU` uses an internal page table to 
 
 [`RegisterAndDescriptorDefines.vh`](rtl/RasterIX/RegisterAndDescriptorDefines.vh) defines the RTL command/register/descriptor format: operation words, register indices, framebuffer commands, and triangle payload layout. The corresponding C++ command and triangle payload types live under [`lib/gl/renderer/commands/`](lib/gl/renderer/commands/). Together these define the binary interface between the driver and RTL. Changes to field order, widths, encoding, or TMU-dependent payloads must be kept consistent on both sides.
 
-`FrameStreamingCore` routes transfer commands between stream channels and memory. The driver-side `DeviceDataUploader` uses this path to upload display-list data and transfer device-memory data, including texture pages and framebuffer-related data. It is a general data-transfer engine, not a display framebuffer output stream.
+When `ENABLE_FRAME_STREAMING_CORE` is enabled (the default), `FrameStreamingCore` routes transfer commands between stream channels and memory. The driver-side `DeviceDataUploader` uses this path to upload display-list data and transfer device-memory data, including texture pages and framebuffer-related data. It is a general data-transfer engine, not a display framebuffer output stream. When disabled, the external command AXI-Stream bypasses `FrameStreamingCore` and connects directly to the render core. The platform is responsible for supplying display-list data and implementing device-memory reads and writes.
 
 ### Software pipeline
 
@@ -374,10 +375,10 @@ The FPGA core is fed by a C++ software stack. This diagram shows the major compo
 | `TextureMemoryManager` | Tracks texture objects and their device-memory pages. Texture data is uploaded through the device interface, while texture-selection/configuration commands are placed in the display list. |
 | Optional `ThreadedVertexTransformer` | When enabled, it decorates the device path, consumes queued vertex/context commands, performs transformation and triangle setup on a worker thread, and forwards generated display lists. It implements `IDevice`. Without it, the renderer performs transform/triangle setup and sends its display list directly to the underlying device. |
 | `IThreadRunner` | Schedules the threaded transform and upload work when `ThreadedVertexTransformer` is enabled. |
-| `IDevice` and `DeviceDataUploader` | `IDevice` is the renderer-facing abstraction for display-list buffers, device-memory reads/writes, and completion. `DeviceDataUploader` implements it by adding the transfer protocol understood by RTL `FrameStreamingCore`. `ThreadedVertexTransformer` also implements this interface when enabled. |
+| `IDevice` and `DeviceDataUploader` | `IDevice` is the renderer-facing abstraction for display-list buffers, device-memory reads/writes, and completion. In the default framed mode, `DeviceDataUploader` implements it using the transfer protocol understood by RTL `FrameStreamingCore`. Direct-stream platforms can provide their own `IDevice` implementation. `ThreadedVertexTransformer` also implements this interface when enabled. |
 | `IBusConnector` and transport | `DeviceDataUploader` delegates physical transfers to `IBusConnector`, which abstracts indexed transfer buffers and completion. Concrete connectors provide transports such as DMA Proxy, FT60X, Verilator, or SPI. |
 
-In short, the device path is `Renderer` → optional `ThreadedVertexTransformer` → `DeviceDataUploader` → `IBusConnector` → concrete transport. Both `ThreadedVertexTransformer` and `DeviceDataUploader` implement `IDevice`, so without the optional transformer, `Renderer` talks directly to `DeviceDataUploader`. The thread runner is used by the optional threaded transformer to decouple transformation work from the main thread. The diagram is an overview. Exact object composition varies by platform and build configuration.
+In the default framed mode, the device path is `Renderer` → optional `ThreadedVertexTransformer` → `DeviceDataUploader` → `IBusConnector` → concrete transport. With `ENABLE_FRAME_STREAMING_CORE` disabled, the platform's `IDevice` instead supplies display-list DMA and device-memory access. The thread runner is used by the optional threaded transformer to decouple transformation work from the main thread. The diagram is an overview. Exact object composition varies by platform and build configuration.
 
 ## Further reading
 
