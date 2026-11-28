@@ -19,6 +19,12 @@
 
 #include "VAxiToAvalonBridge.h"
 
+// The bridge connects AXI and Avalon combinationally. Therefore every cycle is:
+//   inputs
+//   eval()  -> the combinational outputs of this cycle are visible
+//   outputs
+//   rr::ut::clk(t)
+
 namespace
 {
 
@@ -36,7 +42,7 @@ void initInputs(VAxiToAvalonBridge* t)
     t->s_axi_wlast = 0;
     t->s_axi_wvalid = 0;
 
-    t->s_axi_bready = 0;
+    t->s_axi_bready = 1;
 
     t->s_axi_arid = 0;
     t->s_axi_araddr = 0;
@@ -55,404 +61,862 @@ void initInputs(VAxiToAvalonBridge* t)
 } // namespace
 
 // ===================================================================
-// Post-reset state (after rr::ut::reset()):
-//   The reset() helper runs one live clock (resetn=1) with all inputs idle.
-//   During that clock R_IDLE sees grant=READ and arvalid=0 → grant←WRITE.
-//   Result: grant=WRITE, arready=0, awready=0.
-//
-//   Writes can therefore start immediately after reset.
-//   Reads require one idle clock first so W_IDLE hands grant back to READ.
+// Back to back transfers.
+// The Avalon slave never stalls (waitrequest is always low) and returns read data one cycle after the command.
+// This is the maximum performance: The commands have to follow each other without a single idle cycle.
 // ===================================================================
 
-// Cycle-accurate sequence (no waitrequest):
-//
-//  After reset:   grant=WRITE, arready=0, awready=0
-//  clk 1: W_IDLE, awvalid=1 & wvalid=1 → awready=1, wready=1, W_INIT
-//  clk 2: W_INIT, wlast=1 → avm_write=1, bvalid=1 (bid=awid), grant→READ, W_RESP
-//          awready deasserted; arvalid queued
-//  clk 3: R_IDLE, arvalid=1 → arready=1, avm_read=1, R_REQUEST
-//          bvalid still=1 (bready=0)
-//  clk 4: bready=1 → W_RESP→W_IDLE, bvalid=0
-//          R_REQUEST→R_COLLECT, arready=0
-
-TEST_CASE("write hands over to read on last beat; bresp completes off-grant", "[VAxiToAvalonBridge]")
+// The read data stream has no gap. The command bus has one idle cycle in cycle 1, because the pending
+// slot is only released with the first data beat of the first read.
+TEST_CASE("r -> r back to back", "[VAxiToAvalonBridge]")
 {
     VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
     initInputs(t);
     rr::ut::reset(t);
 
-    // After reset: grant=WRITE, arready=0, awready=0
-    CHECK(t->s_axi_arready == 0);
-    CHECK(t->s_axi_awready == 0);
+    // -- Cycle 0: First read is on the bus in the cycle in which it is requested --
+    t->s_axi_arvalid = 1;
+    t->s_axi_arid = 1;
+    t->s_axi_araddr = 0x100;
+    t->s_axi_arlen = 1;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_address == (0x100 >> 1));
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->s_axi_arready == 1);
+    rr::ut::clk(t);
 
-    // -- clk 1: W_IDLE with grant=WRITE; present both AW and first W beat --
+    // -- Cycle 1: First data beat. The second read waits for the pending slot --
+    t->s_axi_arid = 2;
+    t->s_axi_araddr = 0x200;
+    t->avm_readdatavalid = 1;
+    t->avm_readdata = 0xa0;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->s_axi_arready == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 2: The second read is on the bus directly after the pending slot is released --
+    t->avm_readdata = 0xa1;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_address == (0x200 >> 1));
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->s_axi_arready == 1);
+    CHECK(t->s_axi_rvalid == 1);
+    CHECK(t->s_axi_rid == 1);
+    CHECK(t->s_axi_rdata == 0xa0);
+    CHECK(t->s_axi_rlast == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 3 --
+    t->s_axi_arvalid = 0;
+    t->avm_readdata = 0xb0;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->s_axi_rvalid == 1);
+    CHECK(t->s_axi_rid == 1);
+    CHECK(t->s_axi_rdata == 0xa1);
+    CHECK(t->s_axi_rlast == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 4 --
+    t->avm_readdata = 0xb1;
+    t->eval();
+    CHECK(t->s_axi_rvalid == 1);
+    CHECK(t->s_axi_rid == 2);
+    CHECK(t->s_axi_rdata == 0xb0);
+    CHECK(t->s_axi_rlast == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 5 --
+    t->avm_readdatavalid = 0;
+    t->eval();
+    CHECK(t->s_axi_rvalid == 1);
+    CHECK(t->s_axi_rid == 2);
+    CHECK(t->s_axi_rdata == 0xb1);
+    CHECK(t->s_axi_rlast == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 6 --
+    t->eval();
+    CHECK(t->s_axi_rvalid == 0);
+    rr::ut::clk(t);
+
+    delete t;
+}
+
+TEST_CASE("w -> w back to back", "[VAxiToAvalonBridge]")
+{
+    VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
+    initInputs(t);
+    rr::ut::reset(t);
+
+    // -- Cycle 0: First beat of the first write is on the bus in the cycle in which it is requested --
     t->s_axi_awvalid = 1;
-    t->s_axi_awid = 0x12;
-    t->s_axi_awaddr = 0x1000;
-    t->s_axi_awlen = 0;
+    t->s_axi_awid = 1;
+    t->s_axi_awaddr = 0x100;
+    t->s_axi_awlen = 1;
     t->s_axi_wvalid = 1;
-    t->s_axi_wdata = 0x55aa;
-    t->s_axi_wstrb = 0x3;
-    t->s_axi_wlast = 0; // wlast will be presented in W_INIT (clk 2)
-    rr::ut::clk(t); // W_IDLE→W_INIT
+    t->s_axi_wdata = 0xa0;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_address == (0x100 >> 1));
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->avm_writedata == 0xa0);
+    CHECK(t->avm_byteenable == 0x3);
     CHECK(t->s_axi_awready == 1);
     CHECK(t->s_axi_wready == 1);
-
-    // -- clk 2: W_INIT latches data; wlast=1 → W_RESP, grant→READ --
-    t->s_axi_awvalid = 0;
-    t->s_axi_wlast = 1;
-    t->s_axi_bready = 0; // keep B pending to test off-grant response
-    t->s_axi_arvalid = 1;
-    t->s_axi_arid = 0x34;
-    t->s_axi_araddr = 0x2000;
-    t->s_axi_arlen = 0;
-    rr::ut::clk(t); // W_INIT→W_RESP, grant→READ
-    CHECK(t->s_axi_bvalid == 1);
-    CHECK(t->s_axi_bid == 0x12);
-    CHECK(t->s_axi_awready == 0);
-
-    // -- clk 3: R_IDLE sees grant still WRITE because B is pending; read not yet started --
     rr::ut::clk(t);
-    CHECK(t->s_axi_arready == 0);
-    CHECK(t->avm_read == 0);
-    CHECK(t->s_axi_bvalid == 1); // B still pending (bready=0)
 
-    // -- clk 4: complete B handshake; it will clear s_axi_bvalid this cycle,
-    // but grant flips one cycle later due to non-blocking updates --
+    // -- Cycle 1: Second beat. The second write is presented and has to wait for the burst --
+    t->s_axi_awid = 2;
+    t->s_axi_awaddr = 0x200;
+    t->s_axi_wdata = 0xa1;
+    t->s_axi_wlast = 1;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->avm_writedata == 0xa1);
+    CHECK(t->s_axi_awready == 0);
+    CHECK(t->s_axi_wready == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 2: The second write follows directly, even though the B response of the first is pending --
+    t->s_axi_wdata = 0xb0;
+    t->s_axi_wlast = 0;
+    t->eval();
+    CHECK(t->s_axi_bvalid == 1);
+    CHECK(t->s_axi_bid == 1);
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_address == (0x200 >> 1));
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->avm_writedata == 0xb0);
+    CHECK(t->s_axi_awready == 1);
+    CHECK(t->s_axi_wready == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 3 --
+    t->s_axi_awvalid = 0;
+    t->s_axi_wdata = 0xb1;
+    t->s_axi_wlast = 1;
+    t->eval();
+    CHECK(t->s_axi_bvalid == 0);
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->avm_writedata == 0xb1);
+    CHECK(t->s_axi_wready == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 4 --
     t->s_axi_wvalid = 0;
     t->s_axi_wlast = 0;
-    t->s_axi_bready = 1;
+    t->eval();
+    CHECK(t->avm_write == 0);
+    CHECK(t->s_axi_bvalid == 1);
+    CHECK(t->s_axi_bid == 2);
+    CHECK(t->s_axi_bresp == 0);
     rr::ut::clk(t);
-    CHECK(t->s_axi_bvalid == 0);
-    CHECK(t->s_axi_arready == 0);
-
-    // -- clk 5-6: grant flips in one cycle, read accepted on the following cycle
-    rr::ut::clk(t); // allow grant to update
-    rr::ut::clk(t); // R_IDLE now accepts pending AR
-    CHECK(t->s_axi_arready == 1);
-    CHECK(t->avm_read == 1);
-    CHECK(t->avm_address == (0x2000 >> 1));
-    CHECK(t->avm_burstcount == 1);
 
     delete t;
 }
 
-// Two-beat write burst where the second beat is delayed by the Avalon waitrequest
-TEST_CASE("two-beat write with avm wait on second beat", "[VAxiToAvalonBridge]")
+TEST_CASE("r -> w back to back", "[VAxiToAvalonBridge]")
 {
     VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
     initInputs(t);
     rr::ut::reset(t);
 
-    // Present AW (awlen=1 -> two beats) and first W beat in W_IDLE
-    t->s_axi_awvalid = 1;
-    t->s_axi_awid = 0x5;
-    t->s_axi_awaddr = 0x3000;
-    t->s_axi_awlen = 1; // two beats
-    t->s_axi_wvalid = 1;
-    t->s_axi_wdata = 0xAAAA;
-    t->s_axi_wstrb = 0x3;
-    t->s_axi_wlast = 0; // first beat
-    t->s_axi_bready = 0; // don't accept response yet
-
-    // Cycle 1: W_IDLE -> W_INIT
+    // -- Cycle 0: Read --
+    t->s_axi_arvalid = 1;
+    t->s_axi_arid = 1;
+    t->s_axi_araddr = 0x100;
+    t->s_axi_arlen = 1;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->s_axi_arready == 1);
     rr::ut::clk(t);
+
+    // -- Cycle 1: The write follows directly --
+    t->s_axi_arvalid = 0;
+    t->s_axi_awvalid = 1;
+    t->s_axi_awid = 2;
+    t->s_axi_awaddr = 0x200;
+    t->s_axi_awlen = 1;
+    t->s_axi_wvalid = 1;
+    t->s_axi_wdata = 0xc0;
+    t->avm_readdatavalid = 1;
+    t->avm_readdata = 0xbe00;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_address == (0x200 >> 1));
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->avm_writedata == 0xc0);
     CHECK(t->s_axi_awready == 1);
     CHECK(t->s_axi_wready == 1);
-    CHECK(t->avm_write == 0);
-
-    // Cycle 2: W_INIT -> begin AVM transfer of beat 0
     rr::ut::clk(t);
+
+    // -- Cycle 2 --
+    t->s_axi_wdata = 0xc1;
+    t->s_axi_wlast = 1;
+    t->avm_readdata = 0xbe01;
+    t->eval();
     CHECK(t->avm_write == 1);
-    CHECK(t->avm_writedata == 0xAAAA);
-    CHECK(t->avm_byteenable == 0x3);
-    CHECK(t->avm_address == (0x3000 >> 1));
     CHECK(t->avm_burstcount == 2);
-    CHECK(t->s_axi_awready == 0);
+    CHECK(t->avm_writedata == 0xc1);
+    CHECK(t->s_axi_wready == 1);
+    CHECK(t->s_axi_rvalid == 1);
+    CHECK(t->s_axi_rid == 1);
+    CHECK(t->s_axi_rdata == 0xbe00);
+    CHECK(t->s_axi_rlast == 0);
+    rr::ut::clk(t);
 
-    // Now present second beat on W_DATA but force Avalon to assert waitrequest
+    // -- Cycle 3 --
     t->s_axi_awvalid = 0;
-    t->s_axi_wdata = 0xBBBB;
-    t->s_axi_wlast = 1; // final beat
-    t->avm_waitrequest = 1; // Avalon stalls after first beat
-    // Cycle 3: attempt to transfer beat 1 but AVM stalls
-    rr::ut::clk(t);
-    // Exact pattern after clock 3
-    CHECK(t->avm_write == 1); // ongoing AVM transfer
-    CHECK(t->avm_writedata == 0xAAAA); // still the first beat on the bus
-    CHECK(t->s_axi_wready == 0); // AXI wready deasserted due to skid
-
-    // Cycle 4: deassert waitrequest so skid fires and beat 1 moves to AVM
-    t->avm_waitrequest = 0;
-    rr::ut::clk(t);
-    // Exact pattern after clock 4
-    CHECK(t->avm_write == 1);
-    CHECK(t->avm_writedata == 0xBBBB);
+    t->s_axi_wvalid = 0;
+    t->s_axi_wlast = 0;
+    t->avm_readdatavalid = 0;
+    t->eval();
+    CHECK(t->avm_write == 0);
     CHECK(t->s_axi_bvalid == 1);
-    CHECK(t->s_axi_bid == 0x5);
-
-    // Cycle 5: accept B and finish
-    t->s_axi_bready = 1;
+    CHECK(t->s_axi_bid == 2);
+    CHECK(t->s_axi_rvalid == 1);
+    CHECK(t->s_axi_rid == 1);
+    CHECK(t->s_axi_rdata == 0xbe01);
+    CHECK(t->s_axi_rlast == 1);
     rr::ut::clk(t);
-    CHECK(t->s_axi_bvalid == 0);
 
     delete t;
 }
 
-// Cycle-accurate sequence (no waitrequest):
-//
-//  After reset:   grant=WRITE, arready=0
-//  clk 1: W_IDLE, awvalid=0 → grant→READ  (idle clock to flip grant)
-//  clk 2: R_IDLE, arvalid=1 → arready=1, avm_read=1, R_REQUEST
-//  clk 3: R_REQUEST→R_COLLECT, readdatavalid=1 → data in FIFO (bypass)
-//          arready=0, rvalid=1, rdata=0xabcd, rlast=1
-//  clk 4: R_COLLECT exits (r_beat_cnt=1 >= 0); FIFO consumed → rvalid=0
-
-TEST_CASE("word address conversion and single-beat read response", "[VAxiToAvalonBridge]")
+TEST_CASE("w -> r back to back", "[VAxiToAvalonBridge]")
 {
     VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
     initInputs(t);
     rr::ut::reset(t);
 
-    // After reset: grant=WRITE, arready=0
-    CHECK(t->s_axi_arready == 0);
-    CHECK(t->avm_read == 0);
-
-    // -- clk 1: idle clock so W_IDLE hands grant back to READ --
+    // -- Cycle 0: Write --
+    t->s_axi_awvalid = 1;
+    t->s_axi_awid = 1;
+    t->s_axi_awaddr = 0x200;
+    t->s_axi_awlen = 1;
+    t->s_axi_wvalid = 1;
+    t->s_axi_wdata = 0xa0;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->s_axi_awready == 1);
+    CHECK(t->s_axi_wready == 1);
     rr::ut::clk(t);
 
-    // -- clk 2: R_IDLE accepts AR --
+    // -- Cycle 1: Last beat of the write. The read is presented and waits for the burst --
+    t->s_axi_awvalid = 0;
+    t->s_axi_wdata = 0xa1;
+    t->s_axi_wlast = 1;
     t->s_axi_arvalid = 1;
-    t->s_axi_arid = 0x3;
-    t->s_axi_araddr = 0x0124;
-    t->s_axi_arlen = 0;
-    rr::ut::clk(t); // R_IDLE→R_REQUEST
+    t->s_axi_arid = 2;
+    t->s_axi_araddr = 0x100;
+    t->s_axi_arlen = 1;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_read == 0);
+    CHECK(t->avm_writedata == 0xa1);
+    CHECK(t->s_axi_arready == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 2: The read follows directly --
+    t->s_axi_wvalid = 0;
+    t->s_axi_wlast = 0;
+    t->eval();
+    CHECK(t->avm_write == 0);
     CHECK(t->avm_read == 1);
-    CHECK(t->avm_address == (0x0124 >> 1)); // byte → word
+    CHECK(t->avm_address == (0x100 >> 1));
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->s_axi_arready == 1);
+    CHECK(t->s_axi_bvalid == 1);
+    CHECK(t->s_axi_bid == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 3: Read data --
+    t->s_axi_arvalid = 0;
+    t->avm_readdatavalid = 1;
+    t->avm_readdata = 0x5600;
+    t->eval();
+    CHECK(t->s_axi_bvalid == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 4 --
+    t->avm_readdata = 0x5601;
+    t->eval();
+    CHECK(t->s_axi_rvalid == 1);
+    CHECK(t->s_axi_rid == 2);
+    CHECK(t->s_axi_rdata == 0x5600);
+    CHECK(t->s_axi_rlast == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 5 --
+    t->avm_readdatavalid = 0;
+    t->eval();
+    CHECK(t->s_axi_rvalid == 1);
+    CHECK(t->s_axi_rdata == 0x5601);
+    CHECK(t->s_axi_rlast == 1);
+    rr::ut::clk(t);
+
+    delete t;
+}
+
+// A read which does not fit into the FIFO must not delay a pending write.
+TEST_CASE("r -> w back to back when the read FIFO is full", "[VAxiToAvalonBridge]")
+{
+    VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
+    initInputs(t);
+    rr::ut::reset(t);
+
+    // -- Cycle 0: Read of 128 beats, this reserves the whole FIFO. Nobody reads the FIFO --
+    t->s_axi_rready = 0;
+    t->s_axi_arvalid = 1;
+    t->s_axi_arid = 1;
+    t->s_axi_araddr = 0x100;
+    t->s_axi_arlen = 127;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_burstcount == 128);
+    rr::ut::clk(t);
+
+    // -- Cycle 1: A second read and a write are presented. The write is served and the read waits for the pending slot --
+    t->s_axi_arid = 2;
+    t->s_axi_araddr = 0x800;
+    t->s_axi_arlen = 0;
+    t->s_axi_awvalid = 1;
+    t->s_axi_awid = 3;
+    t->s_axi_awaddr = 0x300;
+    t->s_axi_wvalid = 1;
+    t->s_axi_wdata = 0x1111;
+    t->s_axi_wlast = 1;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_address == (0x300 >> 1));
+    CHECK(t->s_axi_awready == 1);
+    CHECK(t->s_axi_wready == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 2: First data beat. The pending slot is still occupied --
+    t->s_axi_awid = 4;
+    t->s_axi_awaddr = 0x400;
+    t->s_axi_wdata = 0x2222;
+    t->avm_readdatavalid = 1;
+    t->avm_readdata = 0;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_address == (0x400 >> 1));
+    rr::ut::clk(t);
+
+    // -- Cycle 3: The write was served last, so the read would be next. But it does not fit into the FIFO --
+    t->s_axi_awid = 5;
+    t->s_axi_awaddr = 0x500;
+    t->s_axi_wdata = 0x3333;
+    t->avm_readdata = 1;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_address == (0x500 >> 1));
+    CHECK(t->avm_writedata == 0x3333);
+    CHECK(t->s_axi_awready == 1);
+    CHECK(t->s_axi_wready == 1);
+    CHECK(t->s_axi_rvalid == 1);
+    CHECK(t->s_axi_rid == 1);
+    CHECK(t->s_axi_rdata == 0);
+    CHECK(t->s_axi_rlast == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 4: First entry is removed from the FIFO --
+    t->s_axi_awvalid = 0;
+    t->s_axi_wvalid = 0;
+    t->s_axi_wlast = 0;
+    t->s_axi_rready = 1;
+    t->avm_readdata = 2;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->s_axi_rdata == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 5: There is space, the read is on the bus --
+    t->avm_readdata = 3;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_address == (0x800 >> 1));
     CHECK(t->avm_burstcount == 1);
     CHECK(t->s_axi_arready == 1);
-
-    // -- clk 3: R_REQUEST→R_COLLECT, readdatavalid arrives same cycle --
-    t->s_axi_arvalid = 0;
-    t->avm_readdata = 0xabcd;
-    t->avm_readdatavalid = 1;
+    CHECK(t->s_axi_rdata == 1);
     rr::ut::clk(t);
-    CHECK(t->s_axi_arready == 0);
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rid == 0x3);
-    CHECK(t->s_axi_rdata == 0xabcd);
-    CHECK(t->s_axi_rlast == 1);
-    CHECK(t->s_axi_rresp == 0);
-
-    // -- clk 4: R_COLLECT exits; FIFO consumed → rvalid=0 --
-    t->avm_readdatavalid = 0;
-    rr::ut::clk(t);
-    CHECK(t->s_axi_rvalid == 0);
 
     delete t;
 }
 
-// Multi-beat burst read test: verifies rlast is asserted only on the final beat
-// and that all beats are transferred correctly with back-to-back readdatavalid.
-//
-// Burst of 4 beats (arlen=3).
-// The sfifo (OPT_ASYNC_READ=0) uses a bypass register: data written to an
-// empty FIFO appears at o_data on the very next clock (bypass_valid path).
-// For subsequent beats with simultaneous read+write the bypass also fires,
-// so each beat is visible exactly one cycle after readdatavalid.
-TEST_CASE("multi-beat read burst with rlast on final beat", "[VAxiToAvalonBridge]")
+// ===================================================================
+// Stalls. The Avalon slave blocks commands and beats with waitrequest.
+// ===================================================================
+
+TEST_CASE("stalled read command is held and accepted when the slave is free", "[VAxiToAvalonBridge]")
 {
     VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
     initInputs(t);
     rr::ut::reset(t);
 
-    // After reset: grant=WRITE, arready=0
+    // -- Cycle 0: Slave is busy --
+    t->avm_waitrequest = 1;
+    t->s_axi_arvalid = 1;
+    t->s_axi_arid = 1;
+    t->s_axi_araddr = 0x100;
+    t->s_axi_arlen = 1;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_address == (0x100 >> 1));
+    CHECK(t->avm_burstcount == 2);
     CHECK(t->s_axi_arready == 0);
-
-    // -- clk 1: idle clock so W_IDLE hands grant back to READ --
     rr::ut::clk(t);
 
-    // -- clk 2: AR handshake, burst of 4 --
+    // -- Cycle 1: A write is presented, but the stalled read is not withdrawn --
+    t->s_axi_awvalid = 1;
+    t->s_axi_awid = 2;
+    t->s_axi_awaddr = 0x200;
+    t->s_axi_wvalid = 1;
+    t->s_axi_wdata = 0x1234;
+    t->s_axi_wlast = 1;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_write == 0);
+    CHECK(t->avm_address == (0x100 >> 1));
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->s_axi_arready == 0);
+    CHECK(t->s_axi_awready == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 2: Slave is free, the read is accepted --
+    t->avm_waitrequest = 0;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_write == 0);
+    CHECK(t->s_axi_arready == 1);
+    CHECK(t->s_axi_awready == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 3: Slave is busy again. The write waits, the first beat arrives --
+    t->s_axi_arvalid = 0;
+    t->avm_waitrequest = 1;
+    t->avm_readdatavalid = 1;
+    t->avm_readdata = 0xa0;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_address == (0x200 >> 1));
+    CHECK(t->s_axi_awready == 0);
+    CHECK(t->s_axi_wready == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 4 --
+    t->avm_readdata = 0xa1;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_writedata == 0x1234);
+    CHECK(t->s_axi_wready == 0);
+    CHECK(t->s_axi_rvalid == 1);
+    CHECK(t->s_axi_rid == 1);
+    CHECK(t->s_axi_rdata == 0xa0);
+    CHECK(t->s_axi_rlast == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 5: Slave is free, the write is accepted --
+    t->avm_readdatavalid = 0;
+    t->avm_waitrequest = 0;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    CHECK(t->s_axi_awready == 1);
+    CHECK(t->s_axi_wready == 1);
+    CHECK(t->s_axi_rvalid == 1);
+    CHECK(t->s_axi_rdata == 0xa1);
+    CHECK(t->s_axi_rlast == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 6 --
+    t->s_axi_awvalid = 0;
+    t->s_axi_wvalid = 0;
+    t->s_axi_wlast = 0;
+    t->eval();
+    CHECK(t->avm_write == 0);
+    CHECK(t->s_axi_bvalid == 1);
+    CHECK(t->s_axi_bid == 2);
+    rr::ut::clk(t);
+
+    delete t;
+}
+
+TEST_CASE("stalled write command and beat are held and accepted when the slave is free", "[VAxiToAvalonBridge]")
+{
+    VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
+    initInputs(t);
+    rr::ut::reset(t);
+
+    // -- Cycle 0: Slave is busy --
+    t->avm_waitrequest = 1;
+    t->s_axi_awvalid = 1;
+    t->s_axi_awid = 1;
+    t->s_axi_awaddr = 0x100;
+    t->s_axi_awlen = 1;
+    t->s_axi_wvalid = 1;
+    t->s_axi_wdata = 0xa0;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_address == (0x100 >> 1));
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->avm_writedata == 0xa0);
+    CHECK(t->s_axi_awready == 0);
+    CHECK(t->s_axi_wready == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 1: A read is presented, but the stalled write is not withdrawn --
     t->s_axi_arvalid = 1;
-    t->s_axi_arid = 0x7;
+    t->s_axi_arid = 2;
+    t->s_axi_araddr = 0x300;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_read == 0);
+    CHECK(t->avm_address == (0x100 >> 1));
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->s_axi_arready == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 2: Slave is free, first beat is accepted --
+    t->avm_waitrequest = 0;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_writedata == 0xa0);
+    CHECK(t->s_axi_awready == 1);
+    CHECK(t->s_axi_wready == 1);
+    CHECK(t->s_axi_arready == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 3: Slave blocks the second beat. Data and burstcount are held --
+    t->s_axi_awvalid = 0;
+    t->s_axi_wdata = 0xa1;
+    t->s_axi_wlast = 1;
+    t->avm_waitrequest = 1;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_read == 0);
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->avm_writedata == 0xa1);
+    CHECK(t->s_axi_wready == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 4: Second beat is accepted --
+    t->avm_waitrequest = 0;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_read == 0);
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->avm_writedata == 0xa1);
+    CHECK(t->s_axi_wready == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 5: Slave is busy. The read waits --
+    t->s_axi_wvalid = 0;
+    t->s_axi_wlast = 0;
+    t->avm_waitrequest = 1;
+    t->eval();
+    CHECK(t->avm_write == 0);
+    CHECK(t->avm_read == 1);
+    CHECK(t->s_axi_arready == 0);
+    CHECK(t->s_axi_bvalid == 1);
+    CHECK(t->s_axi_bid == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 6: Slave is free, the read is accepted --
+    t->avm_waitrequest = 0;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_address == (0x300 >> 1));
+    CHECK(t->avm_burstcount == 1);
+    CHECK(t->s_axi_arready == 1);
+    rr::ut::clk(t);
+
+    delete t;
+}
+
+// ===================================================================
+// Edge cases
+// ===================================================================
+
+TEST_CASE("round robin between read and write", "[VAxiToAvalonBridge]")
+{
+    VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
+    initInputs(t);
+    rr::ut::reset(t);
+
+    // -- Cycle 0: Both channels request, read wins --
+    t->s_axi_arvalid = 1;
+    t->s_axi_arid = 1;
     t->s_axi_araddr = 0x100;
-    t->s_axi_arlen = 3; // 4 beats
-    rr::ut::clk(t); // R_IDLE→R_REQUEST
+    t->s_axi_awvalid = 1;
+    t->s_axi_awid = 2;
+    t->s_axi_awaddr = 0x200;
+    t->s_axi_wvalid = 1;
+    t->s_axi_wdata = 0x1111;
+    t->s_axi_wlast = 1;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_write == 0);
+    CHECK(t->s_axi_arready == 1);
+    CHECK(t->s_axi_awready == 0);
+    CHECK(t->s_axi_wready == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 1: Next read is already waiting, but the write is served now --
+    t->s_axi_arid = 3;
+    t->s_axi_araddr = 0x300;
+    t->avm_readdatavalid = 1;
+    t->avm_readdata = 0xaaaa;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_address == (0x200 >> 1));
+    CHECK(t->s_axi_awready == 1);
+    CHECK(t->s_axi_wready == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 2: Both channels request again, read wins --
+    t->s_axi_awid = 4;
+    t->s_axi_awaddr = 0x400;
+    t->s_axi_wdata = 0x2222;
+    t->avm_readdatavalid = 0;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_write == 0);
+    CHECK(t->avm_address == (0x300 >> 1));
+    CHECK(t->s_axi_arready == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 3: Write wins --
+    t->s_axi_arvalid = 0;
+    t->avm_readdatavalid = 1;
+    t->avm_readdata = 0xbbbb;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_address == (0x400 >> 1));
+    CHECK(t->avm_writedata == 0x2222);
+    rr::ut::clk(t);
+
+    delete t;
+}
+
+TEST_CASE("pending B response blocks writes but not reads", "[VAxiToAvalonBridge]")
+{
+    VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
+    initInputs(t);
+    rr::ut::reset(t);
+
+    // -- Cycle 0: First write --
+    t->s_axi_bready = 0;
+    t->s_axi_awvalid = 1;
+    t->s_axi_awid = 1;
+    t->s_axi_awaddr = 0x100;
+    t->s_axi_wvalid = 1;
+    t->s_axi_wdata = 0x1111;
+    t->s_axi_wlast = 1;
+    t->eval();
+    CHECK(t->avm_write == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 1: B is pending. The second write is blocked, the read is not --
+    t->s_axi_awid = 2;
+    t->s_axi_awaddr = 0x200;
+    t->s_axi_wdata = 0x2222;
+    t->s_axi_arvalid = 1;
+    t->s_axi_arid = 3;
+    t->s_axi_araddr = 0x300;
+    t->eval();
+    CHECK(t->s_axi_bvalid == 1);
+    CHECK(t->s_axi_bid == 1);
+    CHECK(t->avm_write == 0);
+    CHECK(t->avm_read == 1);
+    CHECK(t->s_axi_awready == 0);
+    CHECK(t->s_axi_arready == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 2 --
+    t->s_axi_arvalid = 0;
+    t->avm_readdatavalid = 1;
+    t->avm_readdata = 0xaaaa;
+    t->eval();
+    CHECK(t->s_axi_bvalid == 1);
+    CHECK(t->avm_write == 0);
+    CHECK(t->avm_read == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 3: B is accepted, the write starts in the same cycle --
+    t->avm_readdatavalid = 0;
+    t->s_axi_bready = 1;
+    t->eval();
+    CHECK(t->s_axi_bvalid == 1);
+    CHECK(t->avm_write == 1);
+    CHECK(t->avm_address == (0x200 >> 1));
+    CHECK(t->s_axi_awready == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 4 --
+    t->s_axi_awvalid = 0;
+    t->s_axi_wvalid = 0;
+    t->s_axi_wlast = 0;
+    t->eval();
+    CHECK(t->s_axi_bvalid == 1);
+    CHECK(t->s_axi_bid == 2);
+    rr::ut::clk(t);
+
+    delete t;
+}
+
+TEST_CASE("no data loss when rready stalls during a burst", "[VAxiToAvalonBridge]")
+{
+    VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
+    initInputs(t);
+    rr::ut::reset(t);
+    const uint16_t data[] = { 0x1111, 0x2222, 0x3333, 0x4444 };
+
+    // -- Cycle 0: Burst of 4 beats --
+    t->s_axi_rready = 0;
+    t->s_axi_arvalid = 1;
+    t->s_axi_arid = 9;
+    t->s_axi_araddr = 0x400;
+    t->s_axi_arlen = 3;
+    t->eval();
     CHECK(t->avm_read == 1);
     CHECK(t->avm_burstcount == 4);
-    CHECK(t->s_axi_arready == 1);
+    rr::ut::clk(t);
 
-    // -- clk 3: R_REQUEST→R_COLLECT (no waitrequest), no data yet --
+    // -- Cycle 1-4: Slave delivers all beats while rready is low --
     t->s_axi_arvalid = 0;
-    t->avm_readdatavalid = 0;
-    rr::ut::clk(t);
-    CHECK(t->s_axi_arready == 0);
-    CHECK(t->s_axi_rvalid == 0);
-
-    // -- clk 4: beat 0; FIFO empty → bypass; visible after this clock --
     t->avm_readdatavalid = 1;
-    t->avm_readdata = 0x1111;
-    rr::ut::clk(t);
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0x1111);
-    CHECK(t->s_axi_rlast == 0);
-
-    // -- clk 5: beat 1 --
-    t->avm_readdata = 0x2222;
-    rr::ut::clk(t);
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0x2222);
-    CHECK(t->s_axi_rlast == 0);
-
-    // -- clk 6: beat 2 --
-    t->avm_readdata = 0x3333;
-    rr::ut::clk(t);
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0x3333);
-    CHECK(t->s_axi_rlast == 0);
-
-    // -- clk 7: beat 3 (last); r_last=1 tagged in FIFO; R_COLLECT exits --
-    t->avm_readdata = 0x4444;
-    rr::ut::clk(t);
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0x4444);
-    CHECK(t->s_axi_rlast == 1);
-    CHECK(t->s_axi_rid == 0x7);
-
-    // -- clk 8: last beat consumed, FIFO drains → rvalid=0 --
-    t->avm_readdatavalid = 0;
-    rr::ut::clk(t);
-    CHECK(t->s_axi_rvalid == 0);
-
-    delete t;
-}
-
-// Test that readdatavalid arriving simultaneously with waitrequest deassertion
-// (R_REQUEST→R_COLLECT transition) is not lost. This is the typical behavior
-// of pipelined memories like HyperRAM.
-TEST_CASE("readdatavalid on same cycle as R_REQUEST to R_COLLECT transition", "[VAxiToAvalonBridge]")
-{
-    VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
-    initInputs(t);
-    rr::ut::reset(t);
-
-    // After reset: grant=WRITE, arready=0
-    CHECK(t->s_axi_arready == 0);
-
-    // -- clk 1: idle clock so W_IDLE hands grant back to READ --
-    rr::ut::clk(t);
-
-    // -- clk 2: AR handshake, burst of 4; waitrequest stalls --
-    t->s_axi_arvalid = 1;
-    t->s_axi_arid = 0x5;
-    t->s_axi_araddr = 0x200;
-    t->s_axi_arlen = 3; // 4 beats
-    t->avm_waitrequest = 1;
-    rr::ut::clk(t); // R_IDLE→R_REQUEST
-    CHECK(t->avm_read == 1);
-    CHECK(t->s_axi_arready == 1);
-
-    // -- clk 3: waitrequest deasserts AND readdatavalid arrives same cycle --
-    t->s_axi_arvalid = 0;
-    t->avm_waitrequest = 0;
-    t->avm_readdatavalid = 1;
-    t->avm_readdata = 0xAAAA;
-    rr::ut::clk(t); // R_REQUEST→R_COLLECT, beat 0 written to FIFO (bypass)
-    CHECK(t->s_axi_arready == 0);
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0xAAAA);
-    CHECK(t->s_axi_rlast == 0);
-
-    // -- clk 4: beat 1 --
-    t->avm_readdata = 0xBBBB;
-    rr::ut::clk(t);
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0xBBBB);
-    CHECK(t->s_axi_rlast == 0);
-
-    // -- clk 5: beat 2 --
-    t->avm_readdata = 0xCCCC;
-    rr::ut::clk(t);
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0xCCCC);
-    CHECK(t->s_axi_rlast == 0);
-
-    // -- clk 6: beat 3 (last) --
-    t->avm_readdata = 0xDDDD;
-    rr::ut::clk(t);
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0xDDDD);
-    CHECK(t->s_axi_rlast == 1);
-
-    // -- clk 7: last beat consumed → rvalid=0 --
-    t->avm_readdatavalid = 0;
-    rr::ut::clk(t);
-    CHECK(t->s_axi_rvalid == 0);
-
-    delete t;
-}
-// Test that data is not lost when rready is deasserted while Avalon streams data.
-// This simulates real AXI interconnect backpressure behavior.
-TEST_CASE("no data loss when rready stalls during burst", "[VAxiToAvalonBridge]")
-{
-    VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
-    initInputs(t);
-    rr::ut::reset(t);
-
-    // -- clk 1: idle clock so W_IDLE hands grant back to READ --
-    rr::ut::clk(t);
-
-    // -- clk 2: AR handshake, burst of 4 --
-    t->s_axi_arvalid = 1;
-    t->s_axi_arid = 0x9;
-    t->s_axi_araddr = 0x400;
-    t->s_axi_arlen = 3; // 4 beats
-    rr::ut::clk(t); // R_IDLE→R_REQUEST
-    CHECK(t->avm_read == 1);
-
-    // -- clk 3: R_REQUEST→R_COLLECT, no data yet --
-    t->s_axi_arvalid = 0;
-    rr::ut::clk(t);
-
-    // -- Deassert rready: AXI master is not ready to accept data --
-    t->s_axi_rready = 0;
-
-    // -- clk 4-7: Avalon streams all 4 beats while rready=0 --
-    t->avm_readdatavalid = 1;
-    t->avm_readdata = 0x1111;
-    rr::ut::clk(t);
-    t->avm_readdata = 0x2222;
-    rr::ut::clk(t);
-    t->avm_readdata = 0x3333;
-    rr::ut::clk(t);
-    t->avm_readdata = 0x4444;
-    rr::ut::clk(t);
+    for (uint16_t d : data)
+    {
+        t->avm_readdata = d;
+        rr::ut::clk(t);
+    }
     t->avm_readdatavalid = 0;
 
-    // All data buffered in FIFO; head (0x1111) visible via rd_data register
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0x1111);
-    CHECK(t->s_axi_rlast == 0);
-
-    // -- Reassert rready and drain all 4 beats --
+    // -- Cycle 5-8: Beats are read from the FIFO --
     t->s_axi_rready = 1;
-    rr::ut::clk(t); // consume beat 0; rd_data advances to beat 1
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0x2222);
-    CHECK(t->s_axi_rlast == 0);
-
-    rr::ut::clk(t); // consume beat 1; rd_data advances to beat 2
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0x3333);
-    CHECK(t->s_axi_rlast == 0);
-
-    rr::ut::clk(t); // consume beat 2; rd_data advances to beat 3
-    CHECK(t->s_axi_rvalid == 1);
-    CHECK(t->s_axi_rdata == 0x4444);
-    CHECK(t->s_axi_rlast == 1); // LAST!
-
-    rr::ut::clk(t); // consume beat 3; FIFO empty
+    for (size_t i = 0; i < 4; i++)
+    {
+        t->eval();
+        CHECK(t->s_axi_rvalid == 1);
+        CHECK(t->s_axi_rid == 9);
+        CHECK(t->s_axi_rdata == data[i]);
+        CHECK(t->s_axi_rlast == (i == 3));
+        rr::ut::clk(t);
+    }
+    t->eval();
     CHECK(t->s_axi_rvalid == 0);
+
+    delete t;
+}
+
+// Second read is issued after the first one delivered data. A third read has to wait until the second one delivers data.
+TEST_CASE("two reads in flight", "[VAxiToAvalonBridge]")
+{
+    VAxiToAvalonBridge* t = rr::ut::makeTop<VAxiToAvalonBridge>();
+    initInputs(t);
+    rr::ut::reset(t);
+
+    // -- Cycle 0: First read --
+    t->s_axi_arvalid = 1;
+    t->s_axi_arid = 1;
+    t->s_axi_araddr = 0x100;
+    t->s_axi_arlen = 2;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_burstcount == 3);
+    rr::ut::clk(t);
+
+    // -- Cycle 1: Second read waits --
+    t->s_axi_arid = 2;
+    t->s_axi_araddr = 0x200;
+    t->s_axi_arlen = 1;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 2: First beat of the first read --
+    t->avm_readdatavalid = 1;
+    t->avm_readdata = 0xa0;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 3: Second read is issued while the first one is still running --
+    t->avm_readdata = 0xa1;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_address == (0x200 >> 1));
+    CHECK(t->avm_burstcount == 2);
+    CHECK(t->s_axi_arready == 1);
+    CHECK(t->s_axi_rid == 1);
+    CHECK(t->s_axi_rdata == 0xa0);
+    CHECK(t->s_axi_rlast == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 4: Last beat of the first read, the third read waits --
+    t->s_axi_arid = 3;
+    t->s_axi_araddr = 0x300;
+    t->s_axi_arlen = 0;
+    t->avm_readdata = 0xa2;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->s_axi_rid == 1);
+    CHECK(t->s_axi_rdata == 0xa1);
+    CHECK(t->s_axi_rlast == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 5: First beat of the second read, the third read still waits --
+    t->avm_readdata = 0xb0;
+    t->eval();
+    CHECK(t->avm_read == 0);
+    CHECK(t->s_axi_rid == 1);
+    CHECK(t->s_axi_rdata == 0xa2);
+    CHECK(t->s_axi_rlast == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 6: Last beat of the second read, the third read is issued --
+    t->avm_readdata = 0xb1;
+    t->eval();
+    CHECK(t->avm_read == 1);
+    CHECK(t->avm_address == (0x300 >> 1));
+    CHECK(t->avm_burstcount == 1);
+    CHECK(t->s_axi_rid == 2);
+    CHECK(t->s_axi_rdata == 0xb0);
+    CHECK(t->s_axi_rlast == 0);
+    rr::ut::clk(t);
+
+    // -- Cycle 7: Beat of the third read --
+    t->s_axi_arvalid = 0;
+    t->avm_readdata = 0xc0;
+    t->eval();
+    CHECK(t->s_axi_rid == 2);
+    CHECK(t->s_axi_rdata == 0xb1);
+    CHECK(t->s_axi_rlast == 1);
+    rr::ut::clk(t);
+
+    // -- Cycle 8 --
+    t->avm_readdatavalid = 0;
+    t->eval();
+    CHECK(t->s_axi_rid == 3);
+    CHECK(t->s_axi_rdata == 0xc0);
+    CHECK(t->s_axi_rlast == 1);
+    rr::ut::clk(t);
 
     delete t;
 }
