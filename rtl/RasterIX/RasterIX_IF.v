@@ -59,6 +59,8 @@ module RasterIX_IF #(
     parameter DATA_WIDTH = 32,
     // Memory strobe width
     parameter STRB_WIDTH = DATA_WIDTH / 8,
+    // Maximum number of beats per burst
+    parameter MAX_BEATS_PER_BURST = 16,
 
     // Configures the precision of the float calculations (interpolation of textures, depth, ...)
     // A lower value can significant reduce the logic consumption but can cause visible 
@@ -681,6 +683,7 @@ module RasterIX_IF #(
         .ADDR_WIDTH(ADDR_WIDTH),
         .ID_WIDTH(ID_WIDTH_LOC),
         .DATA_WIDTH(DATA_WIDTH),
+        .MAX_BEATS_PER_BURST(MAX_BEATS_PER_BURST),
         .ENABLE_STENCIL_BUFFER(ENABLE_STENCIL_BUFFER),
         .ENABLE_DEPTH_BUFFER(ENABLE_DEPTH_BUFFER),
         .TEXTURE_BUFFER_MAX_TEXTURE_SIZE(TEXTURE_BUFFER_MAX_TEXTURE_SIZE),

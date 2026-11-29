@@ -68,6 +68,9 @@ module RasterIX #(
     parameter STRB_WIDTH = DATA_WIDTH / 8,
     // Enable coalescing of the memory beats. This can significantly improve the throughput.
     parameter ENABLE_MEMORY_COALESCING = 1,
+    // Maximum number of beats per burst
+    parameter MAX_BEATS_PER_BURST = 16,
+
     // Configures the precision of the float calculations (interpolation of textures, depth, ...)
     // A lower value can significant reduce the logic consumption but can cause visible 
     // distortions in the rendered image.
@@ -179,6 +182,7 @@ module RasterIX #(
                 .ID_WIDTH(ID_WIDTH),
                 .DATA_WIDTH(DATA_WIDTH),
                 .STRB_WIDTH(STRB_WIDTH),
+                .MAX_BEATS_PER_BURST(MAX_BEATS_PER_BURST),
                 .RASTERIZER_FLOAT_PRECISION(RASTERIZER_FLOAT_PRECISION),
                 .RASTERIZER_FIXPOINT_PRECISION(RASTERIZER_FIXPOINT_PRECISION),
                 .ENABLE_RASTERIZER_FLOAT_INTERPOLATION(ENABLE_RASTERIZER_FLOAT_INTERPOLATION),
@@ -264,6 +268,7 @@ module RasterIX #(
                 .ID_WIDTH(ID_WIDTH),
                 .DATA_WIDTH(DATA_WIDTH),
                 .STRB_WIDTH(STRB_WIDTH),
+                .MAX_BEATS_PER_BURST(MAX_BEATS_PER_BURST),
                 .RASTERIZER_FLOAT_PRECISION(RASTERIZER_FLOAT_PRECISION),
                 .RASTERIZER_FIXPOINT_PRECISION(RASTERIZER_FIXPOINT_PRECISION),
                 .ENABLE_RASTERIZER_FLOAT_INTERPOLATION(ENABLE_RASTERIZER_FLOAT_INTERPOLATION),

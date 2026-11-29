@@ -301,6 +301,7 @@ The public [`RasterIX` wrapper](rtl/RasterIX/RasterIX.v) exposes these parameter
 | `IF_FRAMEBUFFER_SUB_PIXEL_WIDTH`, `IF_FRAMEBUFFER_ENABLE_ALPHA_CHANNEL` | Internal framebuffer storage format options. |
 | `RASTERIZER_FLOAT_PRECISION`, `RASTERIZER_FIXPOINT_PRECISION`, `ENABLE_RASTERIZER_FLOAT_INTERPOLATION` | Interpolation and sub-pixel arithmetic precision options. When `ENABLE_RASTERIZER_FLOAT_INTERPOLATION` is enabled, then fix point rendering is disabled. Floating point rendering can improve the image quality with the tradeoff that it uses much more logic compared to the fix point rendering. |
 | `SUB_PIXEL_CALC_PRECISION` | Improves blending, fog, filtering and TMU effects. Use 8 bit for good results. Lower bits reduce the utilization but cost image quality. |
+| `MAX_BEATS_PER_BURST` | Configures the maximum number of allowed beats per burst. This is a suggestion. It does not promise that it always reaches this number, but it promises that it will never exceed that. Default is 16 to be a well behaved AXI3 master. |
 
 ## Architecture
 

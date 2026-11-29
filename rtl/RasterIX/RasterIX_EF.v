@@ -50,6 +50,8 @@ module RasterIX_EF #(
     parameter STRB_WIDTH = DATA_WIDTH / 8,
     // Enable coalescing of the memory beats. This can significantly improve the throughput.
     parameter ENABLE_MEMORY_COALESCING = 1,
+    // Maximum number of beats per burst
+    parameter MAX_BEATS_PER_BURST = 16,
 
     // Configures the precision of the float calculations (interpolation of textures, depth, ...)
     // A lower value can significant reduce the logic consumption but can cause visible 
@@ -576,6 +578,7 @@ module RasterIX_EF #(
         .ADDR_WIDTH(ADDR_WIDTH),
         .ID_WIDTH(ID_WIDTH_LOC),
         .DATA_WIDTH(DATA_WIDTH),
+        .MAX_BEATS_PER_BURST(MAX_BEATS_PER_BURST),
         .SUB_PIXEL_CALC_PRECISION(SUB_PIXEL_CALC_PRECISION),
         .ENABLE_STENCIL_BUFFER(ENABLE_STENCIL_BUFFER),
         .ENABLE_DEPTH_BUFFER(ENABLE_DEPTH_BUFFER),
