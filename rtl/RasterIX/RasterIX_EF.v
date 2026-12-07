@@ -336,6 +336,21 @@ module RasterIX_EF #(
     wire                                    common_axi_rvalid;
     wire                                    common_axi_rready;
 
+    // Isolate command memory read responses from crossbar backpressure.
+    wire [ID_WIDTH_LOC - 1 : 0] cmd_rcredit_arid;
+    wire [ADDR_WIDTH - 1 : 0] cmd_rcredit_araddr;
+    wire [7:0] cmd_rcredit_arlen;
+    wire [2:0] cmd_rcredit_arsize;
+    wire [1:0] cmd_rcredit_arburst;
+    wire cmd_rcredit_arlock;
+    wire [3:0] cmd_rcredit_arcache;
+    wire [2:0] cmd_rcredit_arprot;
+    wire cmd_rcredit_arvalid, cmd_rcredit_arready;
+    wire [ID_WIDTH_LOC - 1 : 0] cmd_rcredit_rid;
+    wire [DATA_WIDTH - 1 : 0] cmd_rcredit_rdata;
+    wire [1:0] cmd_rcredit_rresp;
+    wire cmd_rcredit_rlast, cmd_rcredit_rvalid, cmd_rcredit_rready;
+
     axi_adapter #(
         .ADDR_WIDTH(ADDR_WIDTH),
         .M_DATA_WIDTH(DATA_WIDTH),
@@ -373,26 +388,26 @@ module RasterIX_EF #(
         .m_axi_buser(0),
         .m_axi_bvalid(xbar_axi_bvalid[0 * 1 +: 1]),
         .m_axi_bready(xbar_axi_bready[0 * 1 +: 1]),
-        .m_axi_arid(xbar_axi_arid[0 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_axi_araddr(xbar_axi_araddr[0 * ADDR_WIDTH +: ADDR_WIDTH]),
-        .m_axi_arlen(xbar_axi_arlen[0 * 8 +: 8]),
-        .m_axi_arsize(xbar_axi_arsize[0 * 3 +: 3]),
-        .m_axi_arburst(xbar_axi_arburst[0 * 2 +: 2]),
-        .m_axi_arlock(xbar_axi_arlock[0 * 1 +: 1]),
-        .m_axi_arcache(xbar_axi_arcache[0 * 4 +: 4]),
-        .m_axi_arprot(xbar_axi_arprot[0 * 3 +: 3]),
+        .m_axi_arid(cmd_rcredit_arid),
+        .m_axi_araddr(cmd_rcredit_araddr),
+        .m_axi_arlen(cmd_rcredit_arlen),
+        .m_axi_arsize(cmd_rcredit_arsize),
+        .m_axi_arburst(cmd_rcredit_arburst),
+        .m_axi_arlock(cmd_rcredit_arlock),
+        .m_axi_arcache(cmd_rcredit_arcache),
+        .m_axi_arprot(cmd_rcredit_arprot),
         .m_axi_arqos(),
         .m_axi_arregion(),
         .m_axi_aruser(),
-        .m_axi_arvalid(xbar_axi_arvalid[0 * 1 +: 1]),
-        .m_axi_arready(xbar_axi_arready[0 * 1 +: 1]),
-        .m_axi_rid(xbar_axi_rid[0 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
-        .m_axi_rdata(xbar_axi_rdata[0 * DATA_WIDTH +: DATA_WIDTH]),
-        .m_axi_rresp(xbar_axi_rresp[0 * 2 +: 2]),
-        .m_axi_rlast(xbar_axi_rlast[0 * 1 +: 1]),
+        .m_axi_arvalid(cmd_rcredit_arvalid),
+        .m_axi_arready(cmd_rcredit_arready),
+        .m_axi_rid(cmd_rcredit_rid),
+        .m_axi_rdata(cmd_rcredit_rdata),
+        .m_axi_rresp(cmd_rcredit_rresp),
+        .m_axi_rlast(cmd_rcredit_rlast),
         .m_axi_ruser(0),
-        .m_axi_rvalid(xbar_axi_rvalid[0 * 1 +: 1]),
-        .m_axi_rready(xbar_axi_rready[0 * 1 +: 1]),
+        .m_axi_rvalid(cmd_rcredit_rvalid),
+        .m_axi_rready(cmd_rcredit_rready),
 
         .s_axi_awid(common_axi_awid),
         .s_axi_awaddr(common_axi_awaddr),
@@ -438,6 +453,49 @@ module RasterIX_EF #(
         .s_axi_ruser(),
         .s_axi_rvalid(common_axi_rvalid),
         .s_axi_rready(common_axi_rready)
+    );
+
+    // Command-read port 0 only; AXI writes are untouched.
+    XACPCommandReadCredit #(
+        .ID_WIDTH(ID_WIDTH_LOC),
+        .ADDR_WIDTH(ADDR_WIDTH),
+        .DATA_WIDTH(DATA_WIDTH),
+        .DEPTH_LOG2(6)  // 64 response beats reserved
+    ) cmdReadCredit (
+        .clk(aclk),
+        .resetn(resetn),
+        .s_arid(cmd_rcredit_arid),
+        .s_araddr(cmd_rcredit_araddr),
+        .s_arlen(cmd_rcredit_arlen),
+        .s_arsize(cmd_rcredit_arsize),
+        .s_arburst(cmd_rcredit_arburst),
+        .s_arlock(cmd_rcredit_arlock),
+        .s_arcache(cmd_rcredit_arcache),
+        .s_arprot(cmd_rcredit_arprot),
+        .s_arvalid(cmd_rcredit_arvalid),
+        .s_arready(cmd_rcredit_arready),
+        .s_rid(cmd_rcredit_rid),
+        .s_rdata(cmd_rcredit_rdata),
+        .s_rresp(cmd_rcredit_rresp),
+        .s_rlast(cmd_rcredit_rlast),
+        .s_rvalid(cmd_rcredit_rvalid),
+        .s_rready(cmd_rcredit_rready),
+        .m_arid(xbar_axi_arid[0 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_araddr(xbar_axi_araddr[0 * ADDR_WIDTH +: ADDR_WIDTH]),
+        .m_arlen(xbar_axi_arlen[0 * 8 +: 8]),
+        .m_arsize(xbar_axi_arsize[0 * 3 +: 3]),
+        .m_arburst(xbar_axi_arburst[0 * 2 +: 2]),
+        .m_arlock(xbar_axi_arlock[0 * 1 +: 1]),
+        .m_arcache(xbar_axi_arcache[0 * 4 +: 4]),
+        .m_arprot(xbar_axi_arprot[0 * 3 +: 3]),
+        .m_arvalid(xbar_axi_arvalid[0 * 1 +: 1]),
+        .m_arready(xbar_axi_arready[0 * 1 +: 1]),
+        .m_rid(xbar_axi_rid[0 * ID_WIDTH_LOC +: ID_WIDTH_LOC]),
+        .m_rdata(xbar_axi_rdata[0 * DATA_WIDTH +: DATA_WIDTH]),
+        .m_rresp(xbar_axi_rresp[0 * 2 +: 2]),
+        .m_rlast(xbar_axi_rlast[0 * 1 +: 1]),
+        .m_rvalid(xbar_axi_rvalid[0 * 1 +: 1]),
+        .m_rready(xbar_axi_rready[0 * 1 +: 1])
     );
 
     wire                             cmd_axis_tvalid;
@@ -761,4 +819,128 @@ module RasterIX_EF #(
     assign xbar_axi_wvalid[5 * 1 +: 1] = tmpZero;
     assign xbar_axi_bready[5 * 1 +: 1] = tmpZero;
 
+endmodule
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+// XACP-GPU G4C command-read AXI credit buffer (independently authored 2026).
+// Inspired by the read-credit architecture used by Ruben Aparicio's BigMig
+// (bm_axi_rd_credit.v); no BigMig source code is copied.
+//
+// AXI4 read channels only. Insert after command commonAxiAdapter (AXI master),
+// before S0 of RasterIX's mainXBar. All non-command channels are unchanged.
+// Capacity is reserved on accepted AR for every expected R beat (ARLEN+1).
+// The downstream R channel is always ready while out of reset. With a compliant
+// AXI responder, reservations ensure the FIFO cannot overflow even if the
+// command consumer remains blocked indefinitely.
+module XACPCommandReadCredit #(
+    parameter integer ID_WIDTH = 5,
+    parameter integer ADDR_WIDTH = 32,
+    parameter integer DATA_WIDTH = 64,
+    parameter integer DEPTH_LOG2 = 6
+)(
+    input wire clk,
+    input wire resetn,
+
+    // Requester (commonAxiAdapter master)
+    input wire [ID_WIDTH-1:0] s_arid,
+    input wire [ADDR_WIDTH-1:0] s_araddr,
+    input wire [7:0] s_arlen,
+    input wire [2:0] s_arsize,
+    input wire [1:0] s_arburst,
+    input wire s_arlock,
+    input wire [3:0] s_arcache,
+    input wire [2:0] s_arprot,
+    input wire s_arvalid,
+    output wire s_arready,
+    output wire [ID_WIDTH-1:0] s_rid,
+    output wire [DATA_WIDTH-1:0] s_rdata,
+    output wire [1:0] s_rresp,
+    output wire s_rlast,
+    output wire s_rvalid,
+    input wire s_rready,
+
+    // Shared crossbar (S0)
+    output wire [ID_WIDTH-1:0] m_arid,
+    output wire [ADDR_WIDTH-1:0] m_araddr,
+    output wire [7:0] m_arlen,
+    output wire [2:0] m_arsize,
+    output wire [1:0] m_arburst,
+    output wire m_arlock,
+    output wire [3:0] m_arcache,
+    output wire [2:0] m_arprot,
+    output wire m_arvalid,
+    input wire m_arready,
+    input wire [ID_WIDTH-1:0] m_rid,
+    input wire [DATA_WIDTH-1:0] m_rdata,
+    input wire [1:0] m_rresp,
+    input wire m_rlast,
+    input wire m_rvalid,
+    output wire m_rready
+);
+    localparam integer CAPACITY = (1 << DEPTH_LOG2);
+    localparam integer ITEM_WIDTH = ID_WIDTH + DATA_WIDTH + 3;
+    localparam integer COUNT_WIDTH = DEPTH_LOG2 + 1;
+
+    // MAX AXI ARLEN is 255, hence 9 bits are needed for beat count.
+    wire [8:0] beats_needed = {1'b0, s_arlen} + 9'd1;
+    reg [COUNT_WIDTH-1:0] reserved_count;
+    reg [COUNT_WIDTH-1:0] rd_ptr;
+    reg [COUNT_WIDTH-1:0] wr_ptr;
+    // Full-width arithmetic: never truncate 256-beat AXI requests.
+    wire [9:0] needed_total = {1'b0, beats_needed};
+    wire [9:0] reserved_extended = {{(10-COUNT_WIDTH){1'b0}}, reserved_count};
+    localparam [9:0] CAPACITY_EXT = 10'd1 << DEPTH_LOG2;
+    wire room = (reserved_extended + needed_total <= CAPACITY_EXT);
+    wire ar_handshake = resetn && s_arvalid && s_arready;
+
+    // Stable while the crossbar stalls an offered AR: reservation count can
+    // only decrease until acceptance (one upstream request is in flight).
+    assign m_arid = s_arid;
+    assign m_araddr = s_araddr;
+    assign m_arlen = s_arlen;
+    assign m_arsize = s_arsize;
+    assign m_arburst = s_arburst;
+    assign m_arlock = s_arlock;
+    assign m_arcache = s_arcache;
+    assign m_arprot = s_arprot;
+    assign m_arvalid = resetn && s_arvalid && room;
+    assign s_arready = resetn && m_arready && room;
+
+    // Queue each AXI beat unchanged: RID / RDATA / RRESP / RLAST.
+    // All reserved responses fit, so no dependence on the command consumer
+    // propagates into the shared XBar RREADY channel.
+    reg [ITEM_WIDTH-1:0] mem [0:CAPACITY-1];
+    wire [ITEM_WIDTH-1:0] head = mem[rd_ptr[DEPTH_LOG2-1:0]];
+    assign {s_rid, s_rdata, s_rresp, s_rlast} = head;
+    assign s_rvalid = resetn && (wr_ptr != rd_ptr);
+    assign m_rready = resetn;
+
+    wire push = resetn && m_rvalid && m_rready;
+    wire pop = s_rvalid && s_rready;
+    wire [COUNT_WIDTH-1:0] add_beats = beats_needed[COUNT_WIDTH-1:0];
+
+    // This module's only storage/counter updates occur in the shared
+    // RasterIX clock domain; no new clock or asynchronous reset is added.
+    always @(posedge clk) begin
+        if (!resetn) begin
+            rd_ptr <= {COUNT_WIDTH{1'b0}};
+            wr_ptr <= {COUNT_WIDTH{1'b0}};
+            reserved_count <= {COUNT_WIDTH{1'b0}};
+        end else begin
+            if (push) begin
+                mem[wr_ptr[DEPTH_LOG2-1:0]] <= {m_rid, m_rdata, m_rresp, m_rlast};
+                wr_ptr <= wr_ptr + 1'b1;
+            end
+            if (pop)
+                rd_ptr <= rd_ptr + 1'b1;
+            reserved_count <= reserved_count
+                               + (ar_handshake ? add_beats : {COUNT_WIDTH{1'b0}})
+                               - (pop ? {{(COUNT_WIDTH-1){1'b0}}, 1'b1} : {COUNT_WIDTH{1'b0}});
+        end
+    end
+
+    initial begin
+        if (DEPTH_LOG2 < 3 || DEPTH_LOG2 > 8)
+            $error("XACPCommandReadCredit: DEPTH_LOG2 out of supported range 3..8");
+    end
 endmodule
