@@ -95,6 +95,12 @@ module FramebufferClear #(
     wire [Y_BIT_WIDTH - 1 : 0] clampedScissorStartY = clampToYOffset(confScissorStartY, confYOffset, confYResolution);
     wire [Y_BIT_WIDTH - 1 : 0] clampedScissorEndY = clampToYOffset(confScissorEndY, confYOffset, confYResolution);
 
+    // Empty rectangles must not enter the scan loop: subtracting one from
+    // a zero end coordinate underflows, and inverted rectangles contain no pixels.
+    wire emptyClear = (confXResolution == 0) || (confYResolution == 0)
+        || (confEnableScissor && ((confScissorEndX <= confScissorStartX)
+            || (clampedScissorEndY <= clampedScissorStartY)));
+
     // Step 0
     // Calculation of the pixel positions
     reg  [X_BIT_WIDTH - 1 : 0]  step0_xpos;
@@ -123,17 +129,17 @@ module FramebufferClear #(
                 step0_xpos <= confEnableScissor ? confScissorStartX : 0;
                 step0_xstart <= confEnableScissor ? confScissorStartX : 0;
                 step0_xend <= confEnableScissor ? confScissorEndX : confXResolution;
-                if (!confEnableScissor)
+                if (emptyClear)
+                begin
+                    step0_ypos <= 0;
+                    step0_yend <= 0;
+                    step0_valid <= 0;
+                end
+                else if (!confEnableScissor)
                 begin
                     step0_ypos <= 0;
                     step0_yend <= confYResolution;
                     step0_valid <= 1;
-                end
-                else if ((confYOffset != 0) && (clampedScissorEndY <= clampedScissorStartY))
-                begin
-                    step0_ypos <= confYResolution;
-                    step0_yend <= confYResolution;
-                    step0_valid <= 0;
                 end
                 else
                 begin
@@ -147,13 +153,18 @@ module FramebufferClear #(
 
             if (!applied && m_frag_tready)
             begin
-                if (step0_xpos >= (step0_xend - 1))
+                if (!step0_valid)
+                begin
+                    // Acknowledge an empty clear without generating a fragment.
+                    step0_last <= 0;
+                    applied <= 1;
+                end
+                else if (step0_xpos >= (step0_xend - 1))
                 begin
                     step0_xpos <= step0_xstart;
                     step0_ypos <= step0_yposNext;
 
-                    // Emergency stop if xstart equals xend.
-                    // This also triggers the applied acknowledge cycle
+                    // End-of-row handling also triggers the applied acknowledgement.
                     step0_last <= (step0_ypos >= (step0_yend - 1));
                 end
                 else
