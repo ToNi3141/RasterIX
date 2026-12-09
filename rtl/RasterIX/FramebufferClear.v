@@ -131,8 +131,14 @@ module FramebufferClear #(
                 step0_xend <= confEnableScissor ? confScissorEndX : confXResolution;
                 if (emptyClear)
                 begin
+                    // Scan one position without a valid fragment. The clear then ends through
+                    // the regular end-of-scan path with the applied timing of a one pixel clear,
+                    // so applied is never set while the command parser still holds apply.
+                    step0_xpos <= 0;
+                    step0_xstart <= 0;
+                    step0_xend <= 1;
                     step0_ypos <= 0;
-                    step0_yend <= 0;
+                    step0_yend <= 1;
                     step0_valid <= 0;
                 end
                 else if (!confEnableScissor)
@@ -153,13 +159,7 @@ module FramebufferClear #(
 
             if (!applied && m_frag_tready)
             begin
-                if (!step0_valid)
-                begin
-                    // Acknowledge an empty clear without generating a fragment.
-                    step0_last <= 0;
-                    applied <= 1;
-                end
-                else if (step0_xpos >= (step0_xend - 1))
+                if (step0_xpos >= (step0_xend - 1))
                 begin
                     step0_xpos <= step0_xstart;
                     step0_ypos <= step0_yposNext;
