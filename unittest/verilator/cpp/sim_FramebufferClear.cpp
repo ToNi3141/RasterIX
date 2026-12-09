@@ -403,8 +403,6 @@ TEST_CASE("Applied preserves the original clear-pipeline boundary", "[Framebuffe
     delete t;
 }
 
-
-
 // Regression for an empty or inverted scissor (XACP, issue #128).
 TEST_CASE("Empty scissor clear generates no fragments", "[FramebufferClear]")
 {
@@ -446,6 +444,62 @@ TEST_CASE("Empty scissor clear generates no fragments", "[FramebufferClear]")
         }
         REQUIRE(t->m_frag_tvalid == 0);
         REQUIRE(t->applied == 1);
+        delete t;
+    }
+}
+
+// The command parser keeps apply asserted until one cycle after it has seen applied low.
+// An empty clear must not be acknowledged while apply is still asserted, otherwise the
+// clear is started a second time after the parser has already seen it completed.
+TEST_CASE("Empty scissor clear is acknowledged once while apply is held", "[FramebufferClear]")
+{
+    const uint32_t cases[][5] = {
+        { 10, 10, 0, 40, 0 },
+        { 10, 10, 50, 0, 0 },
+        { 10, 10, 0, 0, 0 },
+        { 10, 10, 10, 40, 0 },
+        { 10, 10, 50, 10, 0 },
+        { 10, 10, 9, 40, 0 },
+        { 10, 10, 50, 9, 0 },
+        { 2, 4, 4, 8, 10 },
+    };
+    for (const auto& c : cases)
+    {
+        VFramebufferClear* t = rr::ut::makeTop<VFramebufferClear>();
+        t->apply = 0;
+        t->m_frag_tready = 1;
+        rr::ut::reset(t);
+        t->confXResolution = 96;
+        t->confYResolution = 64;
+        t->confYOffset = c[4];
+        t->confEnableScissor = 1;
+        t->confScissorStartX = c[0];
+        t->confScissorStartY = c[1];
+        t->confScissorEndX = c[2];
+        t->confScissorEndY = c[3];
+        t->confColorBufferSelect = 1;
+        t->confDepthBufferSelect = 1;
+        t->confStencilBufferSelect = 1;
+
+        // Same apply timing as the CommandParser: three cycles.
+        t->apply = 1;
+        rr::ut::clk(t);
+        REQUIRE(t->applied == 0);
+        REQUIRE(t->m_frag_tvalid == 0);
+        rr::ut::clk(t);
+        REQUIRE(t->applied == 0);
+        REQUIRE(t->m_frag_tvalid == 0);
+        rr::ut::clk(t);
+        t->apply = 0;
+        REQUIRE(t->applied == 1);
+        REQUIRE(t->m_frag_tvalid == 0);
+
+        for (uint32_t cycle = 0; cycle < 8; ++cycle)
+        {
+            rr::ut::clk(t);
+            REQUIRE(t->applied == 1);
+            REQUIRE(t->m_frag_tvalid == 0);
+        }
         delete t;
     }
 }
