@@ -188,7 +188,6 @@ bool Rasterizer::rasterize(TriangleStreamTypes::TriangleDesc& __restrict desc,
     wi[0] = edgeFunctionX(v1, v2, p);
     wi[1] = edgeFunctionX(v2, v0, p);
     wi[2] = edgeFunctionX(v0, v1, p);
-    wi *= sign;
     // Calculate the increments of the edge functions for the x and y direction.
     // Optimized version of a
     // Vec2i pw = { bbStartX + EDGE_FUNC_ONE_P_ZERO, bbStartY };
@@ -196,29 +195,31 @@ bool Rasterizer::rasterize(TriangleStreamTypes::TriangleDesc& __restrict desc,
     wIncX[0] = (v2[1] - v1[1]) * EDGE_FUNC_ONE_P_ZERO;
     wIncX[1] = (v0[1] - v2[1]) * EDGE_FUNC_ONE_P_ZERO;
     wIncX[2] = (v1[1] - v0[1]) * EDGE_FUNC_ONE_P_ZERO;
-    wIncX *= sign;
+
     wIncY[0] = (v1[0] - v2[0]) * EDGE_FUNC_ONE_P_ZERO;
     wIncY[1] = (v2[0] - v0[0]) * EDGE_FUNC_ONE_P_ZERO;
     wIncY[2] = (v0[0] - v1[0]) * EDGE_FUNC_ONE_P_ZERO;
+
+    wi *= sign;
+    wIncX *= sign;
     wIncY *= sign;
 
     const float areaInv = 1.0f / area;
 
-    Vec2 wNorm = { static_cast<float>(wi[0]), static_cast<float>(wi[1]) };
-    wNorm.mul(areaInv);
-
-    Vec2 wIncXNorm = { static_cast<float>(wIncX[0]), static_cast<float>(wIncX[1]) };
-    wIncXNorm.mul(areaInv);
-
-    Vec2 wIncYNorm = { static_cast<float>(wIncY[0]), static_cast<float>(wIncY[1]) };
-    wIncYNorm.mul(areaInv);
-
     Vec3 w = { triangle.vertex0[3], triangle.vertex1[3], triangle.vertex2[3] };
+    Vec2 wNorm = { static_cast<float>(wi[0]), static_cast<float>(wi[1]) };
+    Vec2 wIncXNorm = { static_cast<float>(wIncX[0]), static_cast<float>(wIncX[1]) };
+    Vec2 wIncYNorm = { static_cast<float>(wIncY[0]), static_cast<float>(wIncY[1]) };
+
     // Avoid that the w gets too small/big by normalizing it
     if (m_enableScaling)
     {
         w = w.normalize();
     }
+
+    wNorm.mul(areaInv);
+    wIncXNorm.mul(areaInv);
+    wIncYNorm.mul(areaInv);
 
     // Texture
     for (std::size_t i = 0; i < desc.texture.size(); i++)
@@ -236,31 +237,31 @@ bool Rasterizer::rasterize(TriangleStreamTypes::TriangleDesc& __restrict desc,
                 const float minT = std::min(tex0[1], std::min(tex1[1], tex2[1]));
                 const float maxS = std::max(tex0[0], std::max(tex1[0], tex2[0]));
                 const float maxT = std::max(tex0[1], std::max(tex1[1], tex2[1]));
+                const float minSG = static_cast<int32_t>(minS);
+                const float minTG = static_cast<int32_t>(minT);
+                const float maxSG = static_cast<int32_t>(maxS);
+                const float maxTG = static_cast<int32_t>(maxT);
 
                 if (minS < -4.0f)
                 {
-                    const float minSG = static_cast<int32_t>(minS);
                     tex0[0] -= minSG;
                     tex1[0] -= minSG;
                     tex2[0] -= minSG;
                 }
                 if (minT < -4.0f)
                 {
-                    const float minTG = static_cast<int32_t>(minT);
                     tex0[1] -= minTG;
                     tex1[1] -= minTG;
                     tex2[1] -= minTG;
                 }
                 if (maxS > 4.0f)
                 {
-                    const float maxSG = static_cast<int32_t>(maxS);
                     tex0[0] -= maxSG;
                     tex1[0] -= maxSG;
                     tex2[0] -= maxSG;
                 }
                 if (maxT > 4.0f)
                 {
-                    const float maxTG = static_cast<int32_t>(maxT);
                     tex0[1] -= maxTG;
                     tex1[1] -= maxTG;
                     tex2[1] -= maxTG;
