@@ -15,1616 +15,553 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// #define CATCH_CONFIG_MAIN  // This tells Catch to provide a main() - only do this in one cpp file
-// #include "../Unittests/3rdParty/catch.hpp"
-
 #include "general.hpp"
-
-// Include model header, generated from Verilating "top.v"
 #include "VFrameStreamingCore.h"
+#include <memory>
+
+namespace
+{
+constexpr uint32_t BURST_BEATS = 16;
+constexpr uint32_t ADDRESS = 0x80000000;
 
 void reset(VFrameStreamingCore& t)
 {
     t.resetn = 0;
-
-    t.m_st0_axis_tready = 0;
-
     t.s_st0_axis_tvalid = 0;
-    t.s_st0_axis_tlast = 0;
-    t.s_st0_axis_tdata = 0;
+    t.s_st1_axis_tvalid = 0;
+    t.m_st0_axis_tready = 0;
+    t.m_st1_axis_tready = 0;
+    t.m_mem_axi_awready = 0;
+    t.m_mem_axi_wready = 0;
+    t.m_mem_axi_bvalid = 0;
+    t.m_mem_axi_arready = 0;
+    t.m_mem_axi_rvalid = 0;
 
+    // Reset clears the FIFO and returns the command parser to its start state.
     rr::ut::clk(&t);
-    REQUIRE(t.idle == 0);
+    REQUIRE_FALSE(t.idle);
 
     t.resetn = 1;
+    // The core leaves reset and becomes ready for a command.
     rr::ut::clk(&t);
-    REQUIRE(t.idle == 1);
+    REQUIRE(t.idle);
 }
 
-void configPhase(VFrameStreamingCore& t, uint32_t command, uint32_t addr)
+void command(VFrameStreamingCore& t, uint32_t source, uint32_t dest, uint32_t beats)
 {
-    // COMMAND ///////////////////////////
-    // Outputs
-    REQUIRE(t.m_mem_axi_awvalid == 0);
-    REQUIRE(t.m_mem_axi_wvalid == 0);
-    REQUIRE(t.m_mem_axi_arvalid == 0);
-    REQUIRE(t.m_mem_axi_rready == 0);
-    REQUIRE(t.m_st0_axis_tvalid == 0);
-    REQUIRE(t.s_st0_axis_tready == 1);
-    REQUIRE(t.m_st1_axis_tvalid == 0);
-    REQUIRE(t.s_st1_axis_tready == 0);
-
-    // Inputs
-    // Input command
-    t.s_st0_axis_tdata = command;
+    t.s_st0_axis_tdata = (dest << 30) | (source << 28) | (beats * 4);
     t.s_st0_axis_tvalid = 1;
+    t.eval();
+    REQUIRE(t.s_st0_axis_tready);
+    REQUIRE_FALSE(t.m_mem_axi_awvalid);
+    REQUIRE_FALSE(t.m_mem_axi_arvalid);
 
-    // Process command
+    // The command beat selects the source, destination, and transfer length.
     rr::ut::clk(&t);
-    REQUIRE(t.idle == 0);
 
-    // COMMAND ADDR //////////////////////
-    // Outputs
-    REQUIRE(t.m_mem_axi_awvalid == 0);
-    REQUIRE(t.m_mem_axi_wvalid == 0);
-    REQUIRE(t.m_mem_axi_arvalid == 0);
-    REQUIRE(t.m_mem_axi_rready == 0);
-    REQUIRE(t.m_st0_axis_tvalid == 0);
-    REQUIRE(t.s_st0_axis_tready == 1);
-    REQUIRE(t.m_st1_axis_tvalid == 0);
-    REQUIRE(t.s_st1_axis_tready == 0);
+    t.s_st0_axis_tdata = ADDRESS;
+    t.eval();
+    REQUIRE(t.s_st0_axis_tready);
+    REQUIRE_FALSE(t.m_mem_axi_awvalid);
+    REQUIRE_FALSE(t.m_mem_axi_arvalid);
 
-    // Inputs
-    // Input command
-    t.s_st0_axis_tdata = addr;
-    t.s_st0_axis_tvalid = 1;
-
-    // Process command
+    // The address beat starts the selected stream operation.
     rr::ut::clk(&t);
-    REQUIRE(t.idle == 0);
-}
-
-TEST_CASE("Mux data simple (st0 -> st0)", "[Stream]")
-{
-    VFrameStreamingCore* top = rr::ut::makeTop<VFrameStreamingCore>();
-    VFrameStreamingCore& t = *top;
-
-    reset(t);
-    static constexpr uint32_t OP = 0x5000'0000;
-    static constexpr uint32_t SIZE = 0x0000'0004;
-    static constexpr uint32_t COMMAND = OP | SIZE; // Stream 4 bytes from one stream interface to another
-
-    // Tell the command parser that we are ready to receive data
-    t.m_st0_axis_tready = 1;
-
-    // Run this test two times, so that we know that we can start a new transfer after the old one
-    for (uint32_t i = 0; i < 2; i++)
-    {
-        // COMMAND ///////////////////////////
-        configPhase(t, COMMAND, 0);
-
-        // STREAM ////////////////////////////
-        // Input port asserts the ready signal. Valid is deasserted because no valid data are available
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 1);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st0_axis_tlast == 0);
-
-        t.m_st0_axis_tready = 1; // Signal ready to the master port (the port which is simulated in this test)
-
-        // Set first 4 bytes of data
-        t.s_st0_axis_tdata = 0xaa00ff55;
-        t.s_st0_axis_tvalid = 1;
-
-        // Process first 4 bytes of data
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Assert tvalid to mark available data. Deassert tready (last byte) and assert tlast.
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 1);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st0_axis_tlast == 1);
-
-        REQUIRE(t.m_st0_axis_tdata == 0xaa00ff55);
-
-        t.s_st0_axis_tvalid = 1; // Keep tvalid asserted to check that it does not pull further data.
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // IDLE /////////////////////////////
-        // Deassert everything (no read or write should be in progress now)
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st0_axis_tlast == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-    }
 
     t.s_st0_axis_tvalid = 0;
-    rr::ut::clk(top);
-    REQUIRE(t.idle == 1);
-
-    // Final model cleanup
-    top->final();
-
-    // Destroy model
-    delete top;
+    t.eval();
+    REQUIRE_FALSE(t.idle);
+}
 }
 
-TEST_CASE("Mux data simple (st0 -> st1)", "[Stream]")
+TEST_CASE("Stream FIFO preserves data and tlast under backpressure", "[Stream]")
 {
-    VFrameStreamingCore* top = rr::ut::makeTop<VFrameStreamingCore>();
-    VFrameStreamingCore& t = *top;
-
+    std::unique_ptr<VFrameStreamingCore> top(rr::ut::makeTop<VFrameStreamingCore>());
+    auto& t = *top;
     reset(t);
-    static constexpr uint32_t OP = 0x9000'0000;
-    static constexpr uint32_t SIZE = 0x0000'0004;
-    static constexpr uint32_t COMMAND = OP | SIZE; // Stream 4 bytes from one stream interface to another
+    command(t, 2, 1, 3);
 
-    // Tell the command parser that we are ready to receive data
-    t.m_st0_axis_tready = 1;
-
-    // Run this test two times, so that we know that we can start a new transfer after the old one
-    for (uint32_t i = 0; i < 2; i++)
+    t.m_st0_axis_tready = 0;
+    for (uint32_t beat = 0; beat < 3; ++beat)
     {
-        // COMMAND ///////////////////////////
-        configPhase(t, COMMAND, 0);
-
-        // STREAM ////////////////////////////
-        // Input port asserts the ready signal. Valid is deasserted because no valid data are available
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 1);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st1_axis_tlast == 0);
-
-        t.m_st1_axis_tready = 1; // Signal ready to the master port (the port which is simulated in this test)
-
-        // Set first 4 bytes of data
-        t.s_st0_axis_tdata = 0xaa00ff55;
-        t.s_st0_axis_tvalid = 1;
-
-        // Process first 4 bytes of data
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Assert tvalid to mark available data. Deassert tready (last byte) and assert tlast.
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 1);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st1_axis_tlast == 1);
-
-        REQUIRE(t.m_st1_axis_tdata == 0xaa00ff55);
-
-        t.s_st0_axis_tvalid = 1; // Keep tvalid asserted to check that it does not pull further data.
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // IDLE /////////////////////////////
-        // Deassert everything (no read or write should be in progress now)
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st0_axis_tlast == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-    }
-
-    t.s_st0_axis_tvalid = 0;
-    rr::ut::clk(top);
-    REQUIRE(t.idle == 1);
-
-    // Final model cleanup
-    top->final();
-
-    // Destroy model
-    delete top;
-}
-
-TEST_CASE("Mux data simple (st1 -> st1)", "[Stream]")
-{
-    VFrameStreamingCore* top = rr::ut::makeTop<VFrameStreamingCore>();
-    VFrameStreamingCore& t = *top;
-
-    reset(t);
-    static constexpr uint32_t OP = 0xA000'0000;
-    static constexpr uint32_t SIZE = 0x0000'0004;
-    static constexpr uint32_t COMMAND = OP | SIZE; // Stream 4 bytes from one stream interface to another
-
-    // Tell the command parser that we are ready to receive data
-    t.m_st0_axis_tready = 1;
-
-    // Run this test two times, so that we know that we can start a new transfer after the old one
-    for (uint32_t i = 0; i < 2; i++)
-    {
-        // COMMAND ///////////////////////////
-        configPhase(t, COMMAND, 0);
-
-        // STREAM ////////////////////////////
-        // Input port asserts the ready signal. Valid is deasserted because no valid data are available
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 1);
-
-        REQUIRE(t.m_st1_axis_tlast == 0);
-
-        t.m_st1_axis_tready = 1; // Signal ready to the master port (the port which is simulated in this test)
-
-        // Set first 4 bytes of data
-        t.s_st1_axis_tdata = 0xaa00ff55;
+        t.s_st1_axis_tdata = 0x100 + beat;
         t.s_st1_axis_tvalid = 1;
+        t.eval();
+        REQUIRE(t.s_st1_axis_tready);
+        REQUIRE_FALSE(t.m_mem_axi_awvalid);
+        REQUIRE_FALSE(t.m_mem_axi_arvalid);
+        if (beat == 0)
+        {
+            REQUIRE_FALSE(t.m_st0_axis_tvalid);
+        }
+        else
+        {
+            REQUIRE(t.m_st0_axis_tvalid);
+            REQUIRE(t.m_st0_axis_tdata == 0x100);
+            REQUIRE_FALSE(t.m_st0_axis_tlast);
+        }
 
-        // Process first 4 bytes of data
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Assert tvalid to mark available data. Deassert tready (last byte) and assert tlast.
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 1);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st1_axis_tlast == 1);
-
-        REQUIRE(t.m_st1_axis_tdata == 0xaa00ff55);
-
-        t.s_st1_axis_tvalid = 1; // Keep tvalid asserted to check that it does not pull further data.
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // IDLE /////////////////////////////
-        // Deassert everything (no read or write should be in progress now)
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st0_axis_tlast == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
+        // Buffer one input beat while the output is stalled.
+        rr::ut::clk(&t);
     }
+    t.s_st1_axis_tvalid = 0;
 
-    t.s_st0_axis_tvalid = 0;
-    rr::ut::clk(top);
-    REQUIRE(t.idle == 1);
+    t.eval();
+    REQUIRE(t.m_st0_axis_tvalid);
+    REQUIRE(t.m_st0_axis_tdata == 0x100);
+    REQUIRE_FALSE(t.m_st0_axis_tlast);
 
-    // Final model cleanup
-    top->final();
+    // One stalled cycle must hold the first output beat unchanged.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE(t.m_st0_axis_tvalid);
+    REQUIRE(t.m_st0_axis_tdata == 0x100);
 
-    // Destroy model
-    delete top;
-}
-
-TEST_CASE("Mux data simple (st1 -> st0)", "[Stream]")
-{
-    VFrameStreamingCore* top = rr::ut::makeTop<VFrameStreamingCore>();
-    VFrameStreamingCore& t = *top;
-
-    reset(t);
-    static constexpr uint32_t OP = 0x6000'0000;
-    static constexpr uint32_t SIZE = 0x0000'0004;
-    static constexpr uint32_t COMMAND = OP | SIZE; // Stream 4 bytes from one stream interface to another
-
-    // Tell the command parser that we are ready to receive data
     t.m_st0_axis_tready = 1;
-
-    // Run this test two times, so that we know that we can start a new transfer after the old one
-    for (uint32_t i = 0; i < 2; i++)
+    for (uint32_t beat = 0; beat < 3; ++beat)
     {
-        // COMMAND ///////////////////////////
-        configPhase(t, COMMAND, 0);
+        t.eval();
+        REQUIRE(t.m_st0_axis_tvalid);
+        REQUIRE(t.m_st0_axis_tdata == 0x100 + beat);
+        REQUIRE(t.m_st0_axis_tlast == (beat == 2));
 
-        // STREAM ////////////////////////////
-        // Input port asserts the ready signal. Valid is deasserted because no valid data are available
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 1);
-
-        REQUIRE(t.m_st1_axis_tlast == 0);
-
-        t.m_st0_axis_tready = 1; // Signal ready to the master port (the port which is simulated in this test)
-
-        // Set first 4 bytes of data
-        t.s_st1_axis_tdata = 0xaa00ff55;
-        t.s_st1_axis_tvalid = 1;
-
-        // Process first 4 bytes of data
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Assert tvalid to mark available data. Deassert tready (last byte) and assert tlast.
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 1);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st0_axis_tlast == 1);
-
-        REQUIRE(t.m_st0_axis_tdata == 0xaa00ff55);
-
-        t.s_st1_axis_tvalid = 1; // Keep tvalid asserted to check that it does not pull further data.
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // IDLE /////////////////////////////
-        // Deassert everything (no read or write should be in progress now)
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st0_axis_tlast == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
+        // Consume this output beat in order.
+        rr::ut::clk(&t);
     }
+    t.eval();
+    REQUIRE_FALSE(t.m_st0_axis_tvalid);
 
-    t.s_st0_axis_tvalid = 0;
-    rr::ut::clk(top);
-    REQUIRE(t.idle == 1);
+    // The core observes that the FIFO is empty and leaves STREAM.
+    rr::ut::clk(&t);
+    REQUIRE_FALSE(t.idle);
 
-    // Final model cleanup
-    top->final();
-
-    // Destroy model
-    delete top;
+    // The IDLE state advances back to COMMAND.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE(t.idle);
 }
 
-TEST_CASE("Stream data interrupted from master (st0 -> st0)", "[Stream]")
+TEST_CASE("Writes wait for a full burst and serialize AW requests", "[Memory]")
 {
-    VFrameStreamingCore* top = rr::ut::makeTop<VFrameStreamingCore>();
-    VFrameStreamingCore& t = *top;
-
+    std::unique_ptr<VFrameStreamingCore> top(rr::ut::makeTop<VFrameStreamingCore>());
+    auto& t = *top;
     reset(t);
-    static constexpr uint32_t OP = 0x5000'0000;
-    static constexpr uint32_t SIZE = 0x0000'0008;
-    static constexpr uint32_t COMMAND = OP | SIZE; // Stream 8 bytes from one stream interface to another
+    command(t, 1, 3, 2 * BURST_BEATS);
 
-    // Run this test two times, so that we know that we can start a new transfer after the old one
-    for (uint32_t i = 0; i < 2; i++)
-    {
-        // COMMAND ///////////////////////////
-        configPhase(t, COMMAND, 0);
-
-        // STREAM ////////////////////////////
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.m_st0_axis_tlast == 0);
-
-        REQUIRE(t.s_st0_axis_tready == 1);
-
-        // Inputs
-        // Set first 4 bytes of data
-        t.s_st0_axis_tdata = 0xaa00ff55;
-
-        // Set master port to not ready
-        t.m_st0_axis_tready = 0;
-
-        // Process first 4 bytes of data
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Read first 4 bytes from master interface
-        REQUIRE(t.m_st0_axis_tvalid == 1);
-        REQUIRE(t.m_st0_axis_tdata == 0xaa00ff55);
-        REQUIRE(t.m_st0_axis_tlast == 0);
-
-        // Master port is not ready, but we can fetch data
-        REQUIRE(t.s_st0_axis_tready == 1);
-
-        // Set the next 4 bytes of data
-        t.s_st0_axis_tdata = 0xff00ff00;
-
-        // Set master to not ready because we have no data right now
-        t.m_st0_axis_tready = 0;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Read first 4 bytes from master interface
-        REQUIRE(t.m_st0_axis_tvalid == 1);
-        REQUIRE(t.m_st0_axis_tdata == 0xaa00ff55);
-        REQUIRE(t.m_st0_axis_tlast == 0);
-
-        // Master port is not ready, so we interrupting the stream on the slave
-        REQUIRE(t.s_st0_axis_tready == 0);
-
-        // Set the next 4 bytes of data
-        t.s_st0_axis_tdata = 0xff00ff00;
-
-        // Set master to ready
-        t.m_st0_axis_tready = 1;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Read first 4 bytes from master interface
-        REQUIRE(t.m_st0_axis_tvalid == 1);
-        REQUIRE(t.m_st0_axis_tdata == 0xff00ff00);
-        REQUIRE(t.m_st0_axis_tlast == 1);
-
-        REQUIRE(t.s_st0_axis_tready == 0);
-
-        // Set master port to not ready
-        t.m_st0_axis_tready = 0;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Read first 4 bytes from master interface
-        REQUIRE(t.m_st0_axis_tvalid == 1);
-        REQUIRE(t.m_st0_axis_tdata == 0xff00ff00);
-        REQUIRE(t.m_st0_axis_tlast == 1);
-
-        REQUIRE(t.s_st0_axis_tready == 0);
-
-        // Set master to ready
-        t.m_st0_axis_tready = 1;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // IDLE /////////////////////////////
-
-        // Last cycle and waiting for new command
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.m_st0_axis_tlast == 0);
-
-        REQUIRE(t.s_st0_axis_tready == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-    }
-
-    t.s_st0_axis_tvalid = 0;
-    rr::ut::clk(top);
-    REQUIRE(t.idle == 1);
-
-    // Final model cleanup
-    top->final();
-
-    // Destroy model
-    delete top;
-}
-
-TEST_CASE("Stream data interrupted from slave (st0 -> st0)", "[Stream]")
-{
-    VFrameStreamingCore* top = rr::ut::makeTop<VFrameStreamingCore>();
-    VFrameStreamingCore& t = *top;
-
-    reset(t);
-    static constexpr uint32_t OP = 0x5000'0000;
-    static constexpr uint32_t SIZE = 0x0000'0008;
-    static constexpr uint32_t COMMAND = OP | SIZE; // Stream 8 bytes from one stream interface to another
-
-    // Run this test two times, so that we know that we can start a new transfer after the old one
-    for (uint32_t i = 0; i < 2; i++)
-    {
-        // COMMAND ///////////////////////////
-        // Master port will always be ready
-        t.m_st0_axis_tready = 1;
-
-        configPhase(t, COMMAND, 0);
-
-        // STREAM ////////////////////////////
-        // Outputs
-        // No valid data because slave has no data
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-
-        // Telling the slave we can receive data
-        REQUIRE(t.s_st0_axis_tready == 1);
-
-        // Inputs
-        // Set first 4 bytes of data
-        t.s_st0_axis_tdata = 0xaa00ff55;
-
-        // Set slave port to not ready
-        t.s_st0_axis_tvalid = 0;
-
-        // Process first 4 bytes of data
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Outputs
-        // No valid data because slave has no data
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-
-        // Telling the slave we can receive data
-        REQUIRE(t.s_st0_axis_tready == 1);
-
-        // Set the next 4 bytes of data
-        t.s_st0_axis_tdata = 0xaa00ff55;
-
-        // Set slave port to ready
-        t.s_st0_axis_tvalid = 1;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Outputs
-        // Read first 4 bytes from master interface
-        REQUIRE(t.m_st0_axis_tvalid == 1);
-        REQUIRE(t.m_st0_axis_tdata == 0xaa00ff55);
-        REQUIRE(t.m_st0_axis_tlast == 0);
-
-        // Telling the slave we can receive data
-        REQUIRE(t.s_st0_axis_tready == 1);
-
-        // Set slave port to not ready
-        t.s_st0_axis_tvalid = 0;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Outputs
-        // No valid data because slave has no data
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-
-        // Telling the slave we can receive data
-        REQUIRE(t.s_st0_axis_tready == 1);
-
-        // Set the next 4 bytes of data
-        t.s_st0_axis_tdata = 0xff00ff00;
-
-        // Set slave port to ready
-        t.s_st0_axis_tvalid = 1;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        // Read first 4 bytes from master interface
-        REQUIRE(t.m_st0_axis_tvalid == 1);
-        REQUIRE(t.m_st0_axis_tdata == 0xff00ff00);
-        REQUIRE(t.m_st0_axis_tlast == 1);
-
-        REQUIRE(t.s_st0_axis_tready == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // IDLE /////////////////////////////
-
-        // Last cycle and waiting for new command
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.m_st0_axis_tlast == 0);
-
-        REQUIRE(t.s_st0_axis_tready == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-    }
-
-    t.s_st0_axis_tvalid = 0;
-    rr::ut::clk(top);
-    REQUIRE(t.idle == 1);
-
-    // Final model cleanup
-    top->final();
-
-    // Destroy model
-    delete top;
-}
-
-TEST_CASE("Store chunk of data simple (st0 -> mem)", "[Memory]")
-{
-    VFrameStreamingCore* top = rr::ut::makeTop<VFrameStreamingCore>();
-    VFrameStreamingCore& t = *top;
-
-    reset(t);
-    static constexpr uint32_t OP = 0xd000'0000;
-    static constexpr uint32_t SIZE = 0x0000'0080;
-    static constexpr uint32_t COMMAND = OP | SIZE; // Stream 256 bytes from one stream interface to another
-    static constexpr uint32_t BEATS_PER_TRANSFER = 64 / 4;
-
-    // Tell the command parser that we are ready to receive data
-    t.m_st0_axis_tready = 1;
-    t.m_mem_axi_awready = 1;
-
+    t.m_mem_axi_awready = 0;
     t.m_mem_axi_wready = 0;
 
-    // Run this test two times, so that we know that we can start a new transfer after the old one
-    for (uint32_t i = 0; i < 2; i++)
+    for (uint32_t beat = 0; beat < BURST_BEATS - 1; ++beat)
     {
-        REQUIRE(t.idle == 1);
-
-        // COMMAND ///////////////////////////
-        configPhase(t, COMMAND, 0x8000'0000);
-        REQUIRE(t.idle == 0);
-
-        // First test the address channel (data and address are independent)
-        // STORE ADDR ////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 1);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        t.s_st0_axis_tvalid = 0;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STORE ADDR ////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 1);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 1);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_mem_axi_awaddr == 0x8000'0000);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STORE ADDR ////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 1);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 1);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_mem_axi_awaddr == 0x8000'0040);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STORE ADDR ////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 1);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // Now check the data channel
-        // STORE DATA ////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 1);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        t.m_mem_axi_wready = 1;
-
-        t.s_st0_axis_tdata = 0;
+        t.s_st0_axis_tdata = beat;
         t.s_st0_axis_tvalid = 1;
+        t.eval();
+        REQUIRE(t.s_st0_axis_tready);
+        REQUIRE_FALSE(t.m_mem_axi_awvalid);
+        REQUIRE_FALSE(t.m_mem_axi_wvalid);
 
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
+        // Fewer than 16 buffered beats cannot start a memory write.
+        rr::ut::clk(&t);
+    }
+    t.s_st0_axis_tvalid = 0;
+    t.eval();
+    REQUIRE_FALSE(t.m_mem_axi_awvalid);
+    REQUIRE_FALSE(t.m_mem_axi_wvalid);
 
-        // STORE DATA ////////////////////////
-        // Output contains the data from all elemets except the last
-        for (uint32_t i = 1; i < BEATS_PER_TRANSFER; i++)
-        {
-            REQUIRE(t.m_mem_axi_awvalid == 0);
-            REQUIRE(t.m_mem_axi_wvalid == 1);
-            REQUIRE(t.m_mem_axi_arvalid == 0);
-            REQUIRE(t.m_mem_axi_rready == 0);
-            REQUIRE(t.m_st0_axis_tvalid == 0);
-            REQUIRE(t.s_st0_axis_tready == 1);
-            REQUIRE(t.m_st1_axis_tvalid == 0);
-            REQUIRE(t.s_st1_axis_tready == 0);
+    // The source pauses with the FIFO still one beat short of a burst.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE_FALSE(t.m_mem_axi_awvalid);
+    REQUIRE_FALSE(t.m_mem_axi_wvalid);
 
-            REQUIRE(t.m_mem_axi_wdata == i - 1);
-            REQUIRE(t.m_mem_axi_wlast == 0);
+    t.s_st0_axis_tdata = BURST_BEATS - 1;
+    t.s_st0_axis_tvalid = 1;
+    t.eval();
+    REQUIRE(t.s_st0_axis_tready);
 
-            t.s_st0_axis_tdata = i;
+    // The sixteenth beat fills the first write burst.
+    rr::ut::clk(&t);
+    t.s_st0_axis_tvalid = 0;
+    t.eval();
+    REQUIRE(t.m_mem_axi_awvalid);
+    REQUIRE(t.m_mem_axi_awaddr == ADDRESS);
+    REQUIRE(t.m_mem_axi_awlen == BURST_BEATS - 1);
+    REQUIRE_FALSE(t.m_mem_axi_wvalid);
 
-            rr::ut::clk(top);
-            REQUIRE(t.idle == 0);
-        }
+    for (uint32_t stall = 0; stall < 2; ++stall)
+    {
+        t.eval();
+        REQUIRE(t.m_mem_axi_awvalid);
+        REQUIRE(t.m_mem_axi_awaddr == ADDRESS);
+        REQUIRE_FALSE(t.m_mem_axi_wvalid);
 
-        for (uint32_t transfer = 1; transfer < 2; ++transfer)
-        {
-            // Next transfer
-            // STORE DATA ////////////////////////
-            // Check the last element and initialize the next transfer
-            REQUIRE(t.m_mem_axi_awvalid == 0);
-            REQUIRE(t.m_mem_axi_wvalid == 1);
-            REQUIRE(t.m_mem_axi_arvalid == 0);
-            REQUIRE(t.m_mem_axi_rready == 0);
-            REQUIRE(t.m_st0_axis_tvalid == 0);
-            REQUIRE(t.s_st0_axis_tready == 1);
-            REQUIRE(t.m_st1_axis_tvalid == 0);
-            REQUIRE(t.s_st1_axis_tready == 0);
-
-            REQUIRE(t.m_mem_axi_wdata == BEATS_PER_TRANSFER - 1);
-            REQUIRE(t.m_mem_axi_wlast == 1);
-
-            t.s_st0_axis_tdata = 0;
-
-            rr::ut::clk(top);
-            REQUIRE(t.idle == 0);
-
-            // STORE DATA ////////////////////////
-            // Output contains the data from all elemets except the last
-            for (uint32_t i = 1; i < BEATS_PER_TRANSFER; i++)
-            {
-                REQUIRE(t.m_mem_axi_awvalid == 0);
-                REQUIRE(t.m_mem_axi_wvalid == 1);
-                REQUIRE(t.m_mem_axi_arvalid == 0);
-                REQUIRE(t.m_mem_axi_rready == 0);
-                REQUIRE(t.m_st0_axis_tvalid == 0);
-                REQUIRE(t.s_st0_axis_tready == 1);
-                REQUIRE(t.m_st1_axis_tvalid == 0);
-                REQUIRE(t.s_st1_axis_tready == 0);
-
-                REQUIRE(t.m_mem_axi_wdata == i - 1);
-                REQUIRE(t.m_mem_axi_wlast == 0);
-
-                t.s_st0_axis_tdata = i;
-
-                rr::ut::clk(top);
-                REQUIRE(t.idle == 0);
-            }
-
-            // Second transfer
-            // STORE DATA ////////////////////////
-            // Check the last element
-            REQUIRE(t.m_mem_axi_awvalid == 0);
-            REQUIRE(t.m_mem_axi_wvalid == 1);
-            REQUIRE(t.m_mem_axi_arvalid == 0);
-            REQUIRE(t.m_mem_axi_rready == 0);
-            REQUIRE(t.m_st0_axis_tvalid == 0);
-            REQUIRE(t.s_st0_axis_tready == 0);
-            REQUIRE(t.m_st1_axis_tvalid == 0);
-            REQUIRE(t.s_st1_axis_tready == 0);
-
-            REQUIRE(t.m_mem_axi_wdata == BEATS_PER_TRANSFER - 1);
-            REQUIRE(t.m_mem_axi_wlast == 1);
-
-            rr::ut::clk(top);
-            REQUIRE(t.idle == 0);
-        }
-
-        // IDLE /////////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // Both bursts are waiting for their write responses
-        t.s_st0_axis_tvalid = 0;
-
-        t.m_mem_axi_bvalid = 1;
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        t.m_mem_axi_bvalid = 0;
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 1);
+        // AWREADY is low, so the first address request remains pending.
+        rr::ut::clk(&t);
     }
 
-    // Final model cleanup
-    top->final();
-
-    // Destroy model
-    delete top;
-}
-
-TEST_CASE("Store chunk of data simple (st1 -> mem)", "[Memory]")
-{
-    VFrameStreamingCore* top = rr::ut::makeTop<VFrameStreamingCore>();
-    VFrameStreamingCore& t = *top;
-
-    reset(t);
-    static constexpr uint32_t OP = 0xe000'0000;
-    static constexpr uint32_t SIZE = 0x0000'0080;
-    static constexpr uint32_t COMMAND = OP | SIZE; // Stream 256 bytes from one stream interface to another
-    static constexpr uint32_t BEATS_PER_TRANSFER = 64 / 4;
-
-    // Tell the command parser that we are ready to receive data
-    t.m_st0_axis_tready = 1;
     t.m_mem_axi_awready = 1;
+    t.eval();
+    REQUIRE(t.m_mem_axi_awvalid);
+
+    // Accept the first write address.
+    rr::ut::clk(&t);
+    t.m_mem_axi_awready = 0;
+    t.eval();
+    REQUIRE(t.m_mem_axi_wvalid);
+    REQUIRE(t.m_mem_axi_wdata == 0);
+    REQUIRE_FALSE(t.m_mem_axi_wlast);
+
+    for (uint32_t beat = BURST_BEATS; beat < 2 * BURST_BEATS; ++beat)
+    {
+        t.s_st0_axis_tdata = beat;
+        t.s_st0_axis_tvalid = 1;
+        t.eval();
+        REQUIRE(t.s_st0_axis_tready);
+        REQUIRE_FALSE(t.m_mem_axi_awvalid);
+        REQUIRE(t.m_mem_axi_wvalid);
+        REQUIRE(t.m_mem_axi_wdata == 0);
+        REQUIRE_FALSE(t.m_mem_axi_wlast);
+
+        // Buffer the next burst while the first W burst is stalled.
+        rr::ut::clk(&t);
+    }
+    t.s_st0_axis_tvalid = 0;
+    t.m_mem_axi_wready = 1;
+
+    for (uint32_t beat = 0; beat < BURST_BEATS; ++beat)
+    {
+        t.eval();
+        REQUIRE(t.m_mem_axi_wvalid);
+        REQUIRE(t.m_mem_axi_wdata == beat);
+        REQUIRE(t.m_mem_axi_wlast == (beat == BURST_BEATS - 1));
+        REQUIRE_FALSE(t.m_mem_axi_awvalid);
+
+        // Complete one W beat; AW2 must wait until the entire burst is sent.
+        rr::ut::clk(&t);
+    }
 
     t.m_mem_axi_wready = 0;
+    t.eval();
+    REQUIRE(t.m_mem_axi_awvalid);
+    REQUIRE(t.m_mem_axi_awaddr == ADDRESS + 64);
+    REQUIRE_FALSE(t.m_mem_axi_wvalid);
 
-    // Run this test two times, so that we know that we can start a new transfer after the old one
-    for (uint32_t i = 0; i < 2; i++)
+    t.m_mem_axi_awready = 1;
+    t.eval();
+    REQUIRE(t.m_mem_axi_awvalid);
+
+    // Accept the second AW without waiting for the first B response.
+    rr::ut::clk(&t);
+    t.m_mem_axi_awready = 0;
+    t.m_mem_axi_wready = 1;
+
+    for (uint32_t beat = BURST_BEATS; beat < 2 * BURST_BEATS; ++beat)
     {
-        // COMMAND ///////////////////////////
-        configPhase(t, COMMAND, 0x100);
+        t.eval();
+        REQUIRE(t.m_mem_axi_wvalid);
+        REQUIRE(t.m_mem_axi_wdata == beat);
+        REQUIRE(t.m_mem_axi_wlast == (beat == 2 * BURST_BEATS - 1));
+        REQUIRE_FALSE(t.m_mem_axi_awvalid);
 
-        // First test the address channel (data and address are independent)
-        // STORE ADDR ////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 1);
+        // Complete one W beat of the second burst.
+        rr::ut::clk(&t);
+    }
 
-        t.s_st1_axis_tvalid = 0;
+    t.m_mem_axi_wready = 0;
+    t.eval();
+    REQUIRE_FALSE(t.m_mem_axi_wvalid);
+    REQUIRE_FALSE(t.idle);
 
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
+    t.m_mem_axi_bvalid = 1;
+    t.eval();
+    REQUIRE(t.m_mem_axi_bready);
+    REQUIRE_FALSE(t.idle);
 
-        // STORE ADDR ////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 1);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 1);
+    // Return the first write response.
+    rr::ut::clk(&t);
+    t.m_mem_axi_bvalid = 0;
+    t.eval();
+    REQUIRE_FALSE(t.idle);
 
-        REQUIRE(t.m_mem_axi_awaddr == 0x100);
+    // Return the second write response.
+    t.m_mem_axi_bvalid = 1;
+    rr::ut::clk(&t);
+    t.m_mem_axi_bvalid = 0;
 
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
+    // The response tracker clears after the final response.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE(t.idle);
+}
 
-        // STORE ADDR ////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 1);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 1);
+TEST_CASE("Reads wait for burst completion and FIFO space", "[Memory]")
+{
+    std::unique_ptr<VFrameStreamingCore> top(rr::ut::makeTop<VFrameStreamingCore>());
+    auto& t = *top;
+    reset(t);
+    command(t, 3, 2, 5 * BURST_BEATS);
+    t.m_mem_axi_arready = 1;
+    t.m_st1_axis_tready = 0;
 
-        REQUIRE(t.m_mem_axi_awaddr == 0x140);
+    t.eval();
+    REQUIRE_FALSE(t.m_mem_axi_arvalid);
 
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
+    // Start the address generator after the command and address beats.
+    rr::ut::clk(&t);
 
-        // STORE ADDR ////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 1);
+    for (uint32_t burst = 0; burst < 4; ++burst)
+    {
+        t.eval();
+        REQUIRE(t.m_mem_axi_arvalid);
+        REQUIRE(t.m_mem_axi_araddr == ADDRESS + burst * 64);
+        REQUIRE(t.m_mem_axi_arlen == BURST_BEATS - 1);
+        REQUIRE_FALSE(t.m_mem_axi_rready);
 
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
+        // Accept this read address before returning its data.
+        rr::ut::clk(&t);
 
-        // STORE ADDR ////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 1);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // Now check the data channel
-        // STORE DATA ////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 1);
-
-        t.m_mem_axi_wready = 1;
-
-        t.s_st1_axis_tdata = 0;
-        t.s_st1_axis_tvalid = 1;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STORE DATA ////////////////////////
-        // Output contains the data from all elemets except the last
-        for (uint32_t i = 1; i < BEATS_PER_TRANSFER; i++)
+        for (uint32_t beat = 0; beat < BURST_BEATS; ++beat)
         {
-            REQUIRE(t.m_mem_axi_awvalid == 0);
-            REQUIRE(t.m_mem_axi_wvalid == 1);
-            REQUIRE(t.m_mem_axi_arvalid == 0);
-            REQUIRE(t.m_mem_axi_rready == 0);
-            REQUIRE(t.m_st0_axis_tvalid == 0);
-            REQUIRE(t.s_st0_axis_tready == 0);
-            REQUIRE(t.m_st1_axis_tvalid == 0);
-            REQUIRE(t.s_st1_axis_tready == 1);
-
-            REQUIRE(t.m_mem_axi_wdata == i - 1);
-            REQUIRE(t.m_mem_axi_wlast == 0);
-
-            t.s_st1_axis_tdata = i;
-
-            rr::ut::clk(top);
-            REQUIRE(t.idle == 0);
-        }
-
-        for (uint32_t transfer = 1; transfer < 2; ++transfer)
-        {
-            // Next transfer
-            // STORE DATA ////////////////////////
-            // Check the last element and initialize the next transfer
-            REQUIRE(t.m_mem_axi_awvalid == 0);
-            REQUIRE(t.m_mem_axi_wvalid == 1);
-            REQUIRE(t.m_mem_axi_arvalid == 0);
-            REQUIRE(t.m_mem_axi_rready == 0);
-            REQUIRE(t.m_st0_axis_tvalid == 0);
-            REQUIRE(t.s_st0_axis_tready == 0);
-            REQUIRE(t.m_st1_axis_tvalid == 0);
-            REQUIRE(t.s_st1_axis_tready == 1);
-
-            REQUIRE(t.m_mem_axi_wdata == BEATS_PER_TRANSFER - 1);
-            REQUIRE(t.m_mem_axi_wlast == 1);
-
-            t.s_st1_axis_tdata = 0;
-
-            rr::ut::clk(top);
-            REQUIRE(t.idle == 0);
-
-            // STORE DATA ////////////////////////
-            // Output contains the data from all elemets except the last
-            for (uint32_t i = 1; i < BEATS_PER_TRANSFER; i++)
+            t.m_mem_axi_rvalid = 1;
+            t.m_mem_axi_rdata = burst * BURST_BEATS + beat;
+            t.m_mem_axi_rlast = beat == BURST_BEATS - 1;
+            t.eval();
+            REQUIRE(t.m_mem_axi_rready);
+            REQUIRE_FALSE(t.m_mem_axi_arvalid);
+            if (burst == 0 && beat == 0)
             {
-                REQUIRE(t.m_mem_axi_awvalid == 0);
-                REQUIRE(t.m_mem_axi_wvalid == 1);
-                REQUIRE(t.m_mem_axi_arvalid == 0);
-                REQUIRE(t.m_mem_axi_rready == 0);
-                REQUIRE(t.m_st0_axis_tvalid == 0);
-                REQUIRE(t.s_st0_axis_tready == 0);
-                REQUIRE(t.m_st1_axis_tvalid == 0);
-                REQUIRE(t.s_st1_axis_tready == 1);
-
-                REQUIRE(t.m_mem_axi_wdata == i - 1);
-                REQUIRE(t.m_mem_axi_wlast == 0);
-
-                t.s_st1_axis_tdata = i;
-
-                rr::ut::clk(top);
-                REQUIRE(t.idle == 0);
+                REQUIRE_FALSE(t.m_st1_axis_tvalid);
+            }
+            else
+            {
+                REQUIRE(t.m_st1_axis_tvalid);
+                REQUIRE(t.m_st1_axis_tdata == 0);
+                REQUIRE_FALSE(t.m_st1_axis_tlast);
             }
 
-            // Second transfer
-            // STORE DATA ////////////////////////
-            // Check the last element
-            REQUIRE(t.m_mem_axi_awvalid == 0);
-            REQUIRE(t.m_mem_axi_wvalid == 1);
-            REQUIRE(t.m_mem_axi_arvalid == 0);
-            REQUIRE(t.m_mem_axi_rready == 0);
-            REQUIRE(t.m_st0_axis_tvalid == 0);
-            REQUIRE(t.s_st0_axis_tready == 0);
-            REQUIRE(t.m_st1_axis_tvalid == 0);
-            REQUIRE(t.s_st1_axis_tready == 0);
-
-            REQUIRE(t.m_mem_axi_wdata == BEATS_PER_TRANSFER - 1);
-            REQUIRE(t.m_mem_axi_wlast == 1);
-
-            rr::ut::clk(top);
-            REQUIRE(t.idle == 0);
+            // Accept one R beat; no next AR is issued during this burst.
+            rr::ut::clk(&t);
         }
-
-        // IDLE /////////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // Both bursts are waiting for their write responses
-        t.s_st0_axis_tvalid = 0;
-
-        t.m_mem_axi_bvalid = 1;
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        t.m_mem_axi_bvalid = 0;
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 1);
+        t.m_mem_axi_rvalid = 0;
+        t.eval();
+        if (burst < 3)
+            REQUIRE(t.m_mem_axi_arvalid);
+        else
+        {
+            REQUIRE_FALSE(t.m_mem_axi_arvalid);
+            REQUIRE_FALSE(t.m_mem_axi_rready);
+        }
     }
 
-    // Final model cleanup
-    top->final();
+    for (uint32_t cycle = 0; cycle < 2; ++cycle)
+    {
+        t.eval();
+        REQUIRE_FALSE(t.m_mem_axi_arvalid);
+        REQUIRE_FALSE(t.m_mem_axi_rready);
+        REQUIRE(t.m_st1_axis_tvalid);
+        REQUIRE(t.m_st1_axis_tdata == 0);
 
-    // Destroy model
-    delete top;
-}
+        // The FIFO is full, so the fifth read request remains blocked.
+        rr::ut::clk(&t);
+    }
 
-TEST_CASE("Load chunk data simple (mem -> st0)", "[Memory]")
-{
-    VFrameStreamingCore* top = rr::ut::makeTop<VFrameStreamingCore>();
-    VFrameStreamingCore& t = *top;
+    t.m_st1_axis_tready = 1;
+    for (uint32_t beat = 0; beat < BURST_BEATS; ++beat)
+    {
+        t.eval();
+        REQUIRE(t.m_st1_axis_tvalid);
+        REQUIRE(t.m_st1_axis_tdata == beat);
+        REQUIRE_FALSE(t.m_st1_axis_tlast);
+        REQUIRE_FALSE(t.m_mem_axi_arvalid);
 
-    reset(t);
-    static constexpr uint32_t OP = 0x7000'0000;
-    static constexpr uint32_t SIZE = 0x0000'0100;
-    static constexpr uint32_t COMMAND = OP | SIZE; // Stream 256 bytes from one stream interface to another
-    static constexpr uint32_t BEATS_PER_TRANSFER = 64 / 4;
+        // Consuming one burst creates room for the fifth read.
+        rr::ut::clk(&t);
+    }
 
-    // Tell the command parser that we are ready to receive data
-    t.m_st0_axis_tready = 1;
+    t.m_st1_axis_tready = 0;
+    t.eval();
+    REQUIRE(t.m_mem_axi_arvalid);
+    REQUIRE(t.m_mem_axi_araddr == ADDRESS + 4 * 64);
     t.m_mem_axi_arready = 1;
 
-    t.m_mem_axi_rready = 0;
+    // Accept the fifth read address while holding the next stream beat.
+    rr::ut::clk(&t);
+    t.m_mem_axi_arready = 0;
+    t.m_st1_axis_tready = 1;
 
-    // Run this test two times, so that we know that we can start a new transfer after the old one
-    for (uint32_t i = 0; i < 1; i++)
+    for (uint32_t beat = 0; beat < BURST_BEATS; ++beat)
     {
-        // COMMAND ///////////////////////////
-        configPhase(t, COMMAND, 0x8000'0000);
-
-        // First test the address channel (data and address are independent)
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        t.m_st0_axis_tready = 0;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 1);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_mem_axi_araddr == 0x8000'0000);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 1);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_mem_axi_araddr == 0x8000'0040);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 1);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_mem_axi_araddr == 0x8000'0080);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 1);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_mem_axi_araddr == 0x8000'00c0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // Now check the data channel
-        // LOAD DATA /////////////////////////
-        // Initial value
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        t.m_st0_axis_tready = 1;
-
         t.m_mem_axi_rvalid = 1;
-        t.m_mem_axi_rdata = 0;
+        t.m_mem_axi_rdata = 4 * BURST_BEATS + beat;
+        t.m_mem_axi_rlast = beat == BURST_BEATS - 1;
+        t.eval();
+        REQUIRE(t.m_mem_axi_rready);
+        REQUIRE_FALSE(t.m_mem_axi_arvalid);
+        REQUIRE(t.m_st1_axis_tvalid);
+        REQUIRE(t.m_st1_axis_tdata == BURST_BEATS + beat);
+        REQUIRE_FALSE(t.m_st1_axis_tlast);
 
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
+        // Accept one R beat while forwarding the next buffered stream beat.
+        rr::ut::clk(&t);
+    }
+    t.m_mem_axi_rvalid = 0;
 
-        // LOAD DATA /////////////////////////
-        // Output contains the data from all elemets except the last
-        for (uint32_t i = 1; i < BEATS_PER_TRANSFER * 4; i++)
-        {
-            REQUIRE(t.m_mem_axi_awvalid == 0);
-            REQUIRE(t.m_mem_axi_wvalid == 0);
-            REQUIRE(t.m_mem_axi_arvalid == 0);
-            REQUIRE(t.m_mem_axi_rready == 1);
-            REQUIRE(t.m_st0_axis_tvalid == 1);
-            REQUIRE(t.s_st0_axis_tready == 0);
-            REQUIRE(t.m_st1_axis_tvalid == 0);
-            REQUIRE(t.s_st1_axis_tready == 0);
+    for (uint32_t beat = 2 * BURST_BEATS; beat < 5 * BURST_BEATS; ++beat)
+    {
+        t.eval();
+        REQUIRE(t.m_st1_axis_tvalid);
+        REQUIRE(t.m_st1_axis_tdata == beat);
+        REQUIRE(t.m_st1_axis_tlast == (beat == 5 * BURST_BEATS - 1));
+        REQUIRE_FALSE(t.m_mem_axi_rready);
+        REQUIRE_FALSE(t.m_mem_axi_arvalid);
 
-            REQUIRE(t.m_st0_axis_tdata == i - 1);
-            REQUIRE(t.m_st0_axis_tlast == 0);
-
-            t.m_mem_axi_rdata = i;
-
-            rr::ut::clk(top);
-            REQUIRE(t.idle == 0);
-        }
-
-        // LOAD DATA /////////////////////////
-        // Check the last element
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 1);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st0_axis_tdata == 63);
-        REQUIRE(t.m_st0_axis_tlast == 1);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // IDLE /////////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
+        // Drain the remaining FIFO data in order.
+        rr::ut::clk(&t);
     }
 
-    t.s_st0_axis_tvalid = 0;
-    rr::ut::clk(top);
-    REQUIRE(t.idle == 1);
+    t.eval();
+    REQUIRE_FALSE(t.m_st1_axis_tvalid);
+    REQUIRE_FALSE(t.m_mem_axi_rready);
 
-    // Final model cleanup
-    top->final();
+    // The empty stream completes and returns to command-ready.
+    rr::ut::clk(&t);
+    REQUIRE_FALSE(t.idle);
 
-    // Destroy model
-    delete top;
+    // The IDLE state advances back to COMMAND.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE(t.idle);
 }
 
-TEST_CASE("Load chunk data simple (mem -> st1)", "[Memory]")
+TEST_CASE("Internal value can be stored and replayed", "[Stream]")
 {
-    VFrameStreamingCore* top = rr::ut::makeTop<VFrameStreamingCore>();
-    VFrameStreamingCore& t = *top;
-
+    std::unique_ptr<VFrameStreamingCore> top(rr::ut::makeTop<VFrameStreamingCore>());
+    auto& t = *top;
     reset(t);
-    static constexpr uint32_t OP = 0xb000'0000;
-    static constexpr uint32_t SIZE = 0x0000'0100;
-    static constexpr uint32_t COMMAND = OP | SIZE; // Stream 256 bytes from one stream interface to another
-    static constexpr uint32_t BEATS_PER_TRANSFER = 64 / 4;
 
-    // Tell the command parser that we are ready to receive data
-    t.m_st0_axis_tready = 1;
-    t.m_mem_axi_arready = 1;
+    command(t, 1, 0, 1);
+    t.s_st0_axis_tdata = 0xaa00ff55;
+    t.s_st0_axis_tvalid = 1;
+    t.eval();
+    REQUIRE(t.s_st0_axis_tready);
 
-    t.m_mem_axi_rready = 0;
-
-    // Run this test two times, so that we know that we can start a new transfer after the old one
-    for (uint32_t i = 0; i < 1; i++)
-    {
-        // COMMAND ///////////////////////////
-        configPhase(t, COMMAND, 0x8000'0000);
-
-        // First test the address channel (data and address are independent)
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        t.m_st1_axis_tready = 0;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 1);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_mem_axi_araddr == 0x8000'0000);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 1);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_mem_axi_araddr == 0x8000'0040);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 1);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_mem_axi_araddr == 0x8000'0080);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 1);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_mem_axi_araddr == 0x8000'00c0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // LOAD ADDR /////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // Now check the data channel
-        // LOAD DATA /////////////////////////
-        // Initial value
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 1);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        t.m_st1_axis_tready = 1;
-
-        t.m_mem_axi_rvalid = 1;
-        t.m_mem_axi_rdata = 0;
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // LOAD DATA /////////////////////////
-        // Output contains the data from all elemets except the last
-        for (uint32_t i = 1; i < BEATS_PER_TRANSFER * 4; i++)
-        {
-            REQUIRE(t.m_mem_axi_awvalid == 0);
-            REQUIRE(t.m_mem_axi_wvalid == 0);
-            REQUIRE(t.m_mem_axi_arvalid == 0);
-            REQUIRE(t.m_mem_axi_rready == 1);
-            REQUIRE(t.m_st0_axis_tvalid == 0);
-            REQUIRE(t.s_st0_axis_tready == 0);
-            REQUIRE(t.m_st1_axis_tvalid == 1);
-            REQUIRE(t.s_st1_axis_tready == 0);
-
-            REQUIRE(t.m_st1_axis_tdata == i - 1);
-            REQUIRE(t.m_st1_axis_tlast == 0);
-
-            t.m_mem_axi_rdata = i;
-
-            rr::ut::clk(top);
-            REQUIRE(t.idle == 0);
-        }
-
-        // LOAD DATA /////////////////////////
-        // Check the last element
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 1);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        REQUIRE(t.m_st1_axis_tdata == 63);
-        REQUIRE(t.m_st1_axis_tlast == 1);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // IDLE /////////////////////////////
-        REQUIRE(t.m_mem_axi_awvalid == 0);
-        REQUIRE(t.m_mem_axi_wvalid == 0);
-        REQUIRE(t.m_mem_axi_arvalid == 0);
-        REQUIRE(t.m_mem_axi_rready == 0);
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-        REQUIRE(t.s_st0_axis_tready == 0);
-        REQUIRE(t.m_st1_axis_tvalid == 0);
-        REQUIRE(t.s_st1_axis_tready == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-    }
-
+    // Store one source beat in the internal channel.
+    rr::ut::clk(&t);
     t.s_st0_axis_tvalid = 0;
-    rr::ut::clk(top);
-    REQUIRE(t.idle == 1);
 
-    // Final model cleanup
-    top->final();
+    // The core forwards the buffered value into the internal register.
+    rr::ut::clk(&t);
 
-    // Destroy model
-    delete top;
+    t.eval();
+    REQUIRE_FALSE(t.m_st0_axis_tvalid);
+    REQUIRE_FALSE(t.m_st1_axis_tvalid);
+
+    // The core observes the empty FIFO and leaves STREAM.
+    rr::ut::clk(&t);
+
+    t.eval();
+    REQUIRE_FALSE(t.idle);
+
+    // The IDLE state advances back to COMMAND.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE(t.idle);
+
+    command(t, 0, 2, 1);
+    t.m_st1_axis_tready = 0;
+
+    // The internal channel supplies its saved value to the shared FIFO.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE(t.m_st1_axis_tvalid);
+    REQUIRE(t.m_st1_axis_tdata == 0xaa00ff55);
+    REQUIRE(t.m_st1_axis_tlast);
+
+    // A stalled output keeps the saved value stable.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE(t.m_st1_axis_tvalid);
+    REQUIRE(t.m_st1_axis_tdata == 0xaa00ff55);
+
+    t.m_st1_axis_tready = 1;
+    t.eval();
+    REQUIRE(t.m_st1_axis_tvalid);
+    REQUIRE(t.m_st1_axis_tlast);
+
+    // Consume the replayed value.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE_FALSE(t.m_st1_axis_tvalid);
+
+    // The core observes the empty FIFO and leaves STREAM.
+    rr::ut::clk(&t);
+
+    t.eval();
+    REQUIRE_FALSE(t.idle);
+
+    // The IDLE state advances back to COMMAND.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE(t.idle);
 }
 
-TEST_CASE("Stream chunk of data int simple (st0 -> int, int -> st0)", "[Stream]")
+TEST_CASE("Reset discards buffered payload", "[Memory]")
 {
-    VFrameStreamingCore* top = rr::ut::makeTop<VFrameStreamingCore>();
-    VFrameStreamingCore& t = *top;
-
+    std::unique_ptr<VFrameStreamingCore> top(rr::ut::makeTop<VFrameStreamingCore>());
+    auto& t = *top;
     reset(t);
-    static constexpr uint32_t SIZE_ST0_TO_INT = 0x0000'0004;
-    static constexpr uint32_t OP_ST0_TO_INT = 0x1000'0000;
-    static constexpr uint32_t COMMAND_ST0_TO_INT = OP_ST0_TO_INT | SIZE_ST0_TO_INT; // Stream 8 bytes from one stream interface to another
 
-    static constexpr uint32_t SIZE_INT_TO_ST0 = 0x0000'0100;
-    static constexpr uint32_t OP_INT_TO_ST0 = 0x4000'0000;
-    static constexpr uint32_t COMMAND_INT_TO_ST0 = OP_INT_TO_ST0 | SIZE_INT_TO_ST0; // Stream 8 bytes from one stream interface to another
+    command(t, 1, 1, 2);
+    t.s_st0_axis_tdata = 99;
+    t.s_st0_axis_tvalid = 1;
+    t.eval();
+    REQUIRE(t.s_st0_axis_tready);
 
-    // Tell the command parser that we are ready to receive data
-    t.m_st0_axis_tready = 1;
-
-    // Run this test two times, so that we know that we can start a new transfer after the old one
-    for (uint32_t i = 0; i < 2; i++)
-    {
-        // COMMAND ///////////////////////////
-        configPhase(t, COMMAND_ST0_TO_INT, 0);
-
-        // STREAM ////////////////////////////
-        // Outputs
-        REQUIRE(t.s_st0_axis_tready == 1);
-
-        // Inputs
-        // Set 4 bytes of data
-        t.s_st0_axis_tlast = 1;
-        t.s_st0_axis_tvalid = 1;
-        t.s_st0_axis_tdata = 0xaa00ff55;
-
-        // Process 4 bytes of data
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // STREAM ////////////////////////////
-        t.s_st0_axis_tlast = 0;
-        t.s_st0_axis_tvalid = 0;
-        REQUIRE(t.s_st0_axis_tready == 0);
-
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        // IDLE /////////////////////////////
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 1);
-
-        // COMMAND ///////////////////////////
-        configPhase(t, COMMAND_INT_TO_ST0, 0);
-
-        // STREAM ////////////////////////////
-        // Outputs
-        REQUIRE(t.m_st0_axis_tvalid == 0);
-
-        // Inputs
-        // Set 4 bytes of data
-        t.m_st0_axis_tready = 1;
-
-        // Process 4 bytes of data
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-
-        for (uint32_t i = 0; i < 0x100 / 4; i++)
-        {
-            // STREAM ////////////////////////////
-            REQUIRE(t.m_st0_axis_tvalid == 1);
-            REQUIRE(t.m_st0_axis_tlast == (i + 1 == (0x100 / 4)));
-            REQUIRE(t.m_st0_axis_tdata == 0xaa00ff55);
-
-            t.m_st0_axis_tready = 1;
-
-            rr::ut::clk(top);
-            REQUIRE(t.idle == 0);
-        }
-
-        // IDLE /////////////////////////////
-        rr::ut::clk(top);
-        REQUIRE(t.idle == 0);
-    }
-
+    // Buffer one beat while the destination is stalled.
+    rr::ut::clk(&t);
     t.s_st0_axis_tvalid = 0;
-    rr::ut::clk(top);
-    REQUIRE(t.idle == 1);
+    t.eval();
+    REQUIRE(t.m_st0_axis_tvalid);
+    REQUIRE(t.m_st0_axis_tdata == 99);
 
-    // Final model cleanup
-    top->final();
+    // Reset discards the buffered beat and cancels the command.
+    reset(t);
+    t.eval();
+    REQUIRE_FALSE(t.m_st0_axis_tvalid);
+    REQUIRE_FALSE(t.m_mem_axi_awvalid);
+    REQUIRE_FALSE(t.m_mem_axi_arvalid);
 
-    // Destroy model
-    delete top;
+    command(t, 1, 1, 1);
+    t.s_st0_axis_tdata = 42;
+    t.s_st0_axis_tvalid = 1;
+    t.eval();
+    REQUIRE(t.s_st0_axis_tready);
+
+    // The new command accepts its first and final beat.
+    rr::ut::clk(&t);
+    t.s_st0_axis_tvalid = 0;
+    t.eval();
+    REQUIRE(t.m_st0_axis_tvalid);
+    REQUIRE(t.m_st0_axis_tdata == 42);
+    REQUIRE(t.m_st0_axis_tlast);
+
+    t.m_st0_axis_tready = 1;
+    t.eval();
+    REQUIRE(t.m_st0_axis_tvalid);
+
+    // Consume the new command's output beat.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE_FALSE(t.m_st0_axis_tvalid);
+
+    // The core observes the empty FIFO and leaves STREAM.
+    rr::ut::clk(&t);
+
+    t.eval();
+    REQUIRE_FALSE(t.idle);
+
+    // The IDLE state advances back to COMMAND.
+    rr::ut::clk(&t);
+    t.eval();
+    REQUIRE(t.idle);
 }

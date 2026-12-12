@@ -60,6 +60,13 @@ endfunction()
 
 # Register tests
 add_verilator_test(frameStreamingCore FrameStreamingCore ${RTL_RASTERIX}/FrameStreamingCore.v)
+add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/obj_dir_frameStreamingCore/VFrameStreamingCore
+    APPEND
+    DEPENDS ${RTL_3RDPARTY}/sfifo.v
+        ${RTL_RASTERIX}/LinearAddressGenerator.v
+        ${RTL_FLOAT}/ValueTrack.v
+)
 add_verilator_test(simulationILI9486 DisplayController8BitILI9486 ${RTL_DISPLAY}/DisplayController8BitILI9486.v)
 add_verilator_test(simulationILI9341 DisplayController8BitILI9341 ${RTL_DISPLAY}/DisplayController8BitILI9341.v)
 add_verilator_test(attributeInterpolator AttributeInterpolator ${RTL_RASTERIX}/AttributeInterpolator.v)

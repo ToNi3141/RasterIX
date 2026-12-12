@@ -61,6 +61,11 @@
 // Selects the mem_axi port. When used as in, then it will read from the memory. When used
 // as out, then it will write to the memory.
 // Note: Used as in and out is a illegal configuration.
+//
+// All payload paths share one FIFO. Memory writes wait for a buffered 64-byte
+// burst; memory reads wait until a full burst fits. One memory data burst is
+// active at a time, while the FIFO can buffer several bursts. Memory transfer
+// sizes must be multiples of 64 bytes.
 
 module FrameStreamingCore #(
     // Width of the axi interfaces
@@ -81,7 +86,10 @@ module FrameStreamingCore #(
     parameter AUTO_DATA_SIZE = 0, // beat 1
 
     // The adress used for the auto load
-    parameter AUTO_ADDRESS = 32'h0 // beat 2
+    parameter AUTO_ADDRESS = 32'h0, // beat 2
+
+    // Number of full memory bursts buffered concurrently
+    parameter FIFO_BURSTS = 4
 ) (
     input  wire                         aclk,
     input  wire                         resetn,
@@ -160,6 +168,11 @@ module FrameStreamingCore #(
     // Max beats of an axi3 port are 16.
     // 64 / 4 = 16. So we will be axi3 compliant.
     localparam BEATS_PER_TRANSFER = 64 / BYTES_PER_BEAT;
+    localparam FIFO_LGDEPTH = ($clog2(BEATS_PER_TRANSFER * FIFO_BURSTS) < 1)
+        ? 1 : $clog2(BEATS_PER_TRANSFER * FIFO_BURSTS);
+    localparam FIFO_DEPTH = 1 << FIFO_LGDEPTH;
+    localparam [FIFO_LGDEPTH : 0] FIFO_BURST_BEATS = BEATS_PER_TRANSFER[0 +: FIFO_LGDEPTH + 1];
+    localparam FIFO_READ_THRESHOLD = FIFO_DEPTH - BEATS_PER_TRANSFER;
 
     localparam OP_IMM_POS = 0;
     localparam OP_IMM_SIZE = 28;
@@ -174,15 +187,16 @@ module FrameStreamingCore #(
     localparam IDLE = 0;
     localparam COMMAND = 1;
     localparam ADDR = 2;
-    localparam LOAD = 3;
     localparam STREAM = 4;
-    localparam STREAM_PAUSED = 5;
 
     localparam AUTO_LOAD = AUTO_CH_IN != 0 && AUTO_CH_OUT != 0;
 
     initial begin
         if (STREAM_WIDTH < 32) begin
             $error("STREAM_WIDTH must be at least 32");
+        end
+        if (FIFO_BURSTS < 1) begin
+            $error("FIFO_BURSTS must be at least 1");
         end
     end
 
@@ -222,27 +236,53 @@ module FrameStreamingCore #(
     reg  [ADDR_WIDTH - 1 : 0]   dataSizeInBeats;
     
     reg  [ADDR_WIDTH - 1 : 0]   addrStart;
-    reg                         enableWriteChannel;
     reg                         enableAddressChannel;
     reg                         startAddressGeneration;
     wire                        addressGenerationDone;
     reg                         readAddressGeneration;
     reg                         writeAddressGeneration;
 
-    reg                         axisDestValid;
-    reg                         axisDestReady;
-    reg                         axisDestLast;
-    reg                         axiDestLast;
-    reg  [STREAM_WIDTH - 1 : 0] axisDestData;
+    wire                        axisDestValid;
+    wire                        axisDestReady;
+    wire                        axisDestLast;
+    wire                        axiDestLast;
+    wire [STREAM_WIDTH - 1 : 0] axisDestData;
 
-    reg                         axisSourceValid;
-    reg                         axisSourceReady;
-    reg                         axisSourceLast;
-    reg  [STREAM_WIDTH - 1 : 0] axisSourceData;
+    wire                        axisSourceValid;
+    wire                        axisSourceReady;
+    wire [STREAM_WIDTH - 1 : 0] axisSourceData;
+    wire                        fifoFull;
+    wire                        fifoEmpty;
+    wire [FIFO_LGDEPTH : 0]     fifoFill;
+    wire                        fifoWrite = (state == STREAM) && axisSourceValid && axisSourceReady;
+    wire                        fifoRead = axisDestValid && axisDestReady;
+    reg  [8 : 0]                burstBeats;
+    wire                        writeBurstReady = (burstBeats == 0) && (fifoFill >= FIFO_BURST_BEATS);
+    wire                        readBurstReady = (burstBeats == 0)
+        && (fifoFill <= FIFO_READ_THRESHOLD[0 +: FIFO_LGDEPTH + 1]);
 
-    reg                         axisSourceLastNext;
-    reg                         axiSourceLastNext;
-    reg  [STREAM_WIDTH - 1 : 0] axisSourceDataNext;
+    sfifo #(
+        .BW(STREAM_WIDTH + 1),
+        .LGFLEN(FIFO_LGDEPTH),
+        .OPT_ASYNC_READ(1'b0)
+    ) payloadFifo (
+        .i_clk(aclk),
+        .i_reset(!resetn),
+        .i_wr(fifoWrite),
+        .i_data({ counter == 1, axisSourceData }),
+        .o_full(fifoFull),
+        .o_fill(fifoFill),
+        .i_rd(fifoRead),
+        .o_data({ axisDestLast, axisDestData }),
+        .o_empty(fifoEmpty)
+    );
+
+    assign axisDestValid = (state == STREAM) && !fifoEmpty
+        && ((muxOut != MUX_CHANNEL_MEM) || (burstBeats != 0));
+    assign axiDestLast = burstBeats == 1;
+    assign axisSourceReady = (state == COMMAND) || (state == ADDR)
+        || ((state == STREAM) && (counter != 0) && !fifoFull
+            && ((muxIn != MUX_CHANNEL_MEM) || (burstBeats != 0)));
 
     wire [ID_WIDTH - 1 : 0]     mem_axi_axid;
     wire [ADDR_WIDTH - 1 : 0]   mem_axi_axaddr;
@@ -306,7 +346,7 @@ module FrameStreamingCore #(
     assign m_mem_axi_arlock = mem_axi_axlock;
     assign m_mem_axi_arcache = mem_axi_axcache;
     assign m_mem_axi_arprot = mem_axi_axprot;
-    assign m_mem_axi_arvalid = mem_axi_axvalid && readAddressGeneration;
+    assign m_mem_axi_arvalid = mem_axi_axvalid && readAddressGeneration && readBurstReady;
 
     assign m_mem_axi_awid = mem_axi_axid;
     assign m_mem_axi_awaddr = mem_axi_axaddr;
@@ -316,10 +356,9 @@ module FrameStreamingCore #(
     assign m_mem_axi_awlock = mem_axi_axlock;
     assign m_mem_axi_awcache = mem_axi_axcache;
     assign m_mem_axi_awprot = mem_axi_axprot;
-    assign m_mem_axi_awvalid = mem_axi_axvalid && writeAddressGeneration;
-
-    assign mem_axi_axready = (m_mem_axi_awready && writeAddressGeneration) 
-                                || (m_mem_axi_arready && readAddressGeneration);
+    assign m_mem_axi_awvalid = mem_axi_axvalid && writeAddressGeneration && writeBurstReady;
+    assign mem_axi_axready = (m_mem_axi_awready && writeAddressGeneration && writeBurstReady)
+                                || (m_mem_axi_arready && readAddressGeneration && readBurstReady);
 
     initial 
     begin
@@ -349,36 +388,27 @@ module FrameStreamingCore #(
     assign m_mem_axi_rready     = (muxIn == MUX_CHANNEL_MEM) ? axisSourceReady : 0;
     assign s_int_axis_tready    = (muxIn == MUX_CHANNEL_INT) ? axisSourceReady : 0;
 
-    always @(posedge aclk)
-    begin
-        // Master Channel Muxes input ports
-        axisDestReady   = (muxOut == MUX_CHANNEL_ST0) ? m_st0_axis_tready
+    assign axisDestReady = (muxOut == MUX_CHANNEL_ST0) ? m_st0_axis_tready
                         : (muxOut == MUX_CHANNEL_ST1) ? m_st1_axis_tready
                         : (muxOut == MUX_CHANNEL_MEM) ? m_mem_axi_wready
                         : m_int_axis_tready;
 
-        // Slave Channel Muxes output ports
-        axisSourceValid = (muxIn == MUX_CHANNEL_ST0) ? s_st0_axis_tvalid 
+    assign axisSourceValid = (muxIn == MUX_CHANNEL_ST0) ? s_st0_axis_tvalid
                         : (muxIn == MUX_CHANNEL_ST1) ? s_st1_axis_tvalid
                         : (muxIn == MUX_CHANNEL_MEM) ? m_mem_axi_rvalid
                         : s_int_axis_tvalid;
 
-        axisSourceLast  = (muxIn == MUX_CHANNEL_ST0) ? s_st0_axis_tlast 
-                        : (muxIn == MUX_CHANNEL_ST1) ? s_st1_axis_tlast
-                        : (muxIn == MUX_CHANNEL_MEM) ? m_mem_axi_rlast
-                        : s_int_axis_tlast;
-
-        axisSourceData  = (muxIn == MUX_CHANNEL_ST0) ? s_st0_axis_tdata
+    assign axisSourceData = (muxIn == MUX_CHANNEL_ST0) ? s_st0_axis_tdata
                         : (muxIn == MUX_CHANNEL_ST1) ? s_st1_axis_tdata
                         : (muxIn == MUX_CHANNEL_MEM) ? m_mem_axi_rdata
                         : s_int_axis_tdata;
 
+    always @(posedge aclk)
+    begin
         if (resetn == 0)
         begin
-            axisDestValid <= 0;
-            axisDestLast <= 0;
-            axiDestLast <= 0;
-            axisSourceReady <= 0;
+            counter <= 0;
+            burstBeats <= 0;
 
             addrStart <= 0;
 
@@ -393,15 +423,20 @@ module FrameStreamingCore #(
         end
         else 
         begin
+            if ((m_mem_axi_awvalid && m_mem_axi_awready)
+                || (m_mem_axi_arvalid && m_mem_axi_arready))
+            begin
+                burstBeats <= { 1'b0, mem_axi_axlen } + 9'd1;
+            end
+            else if (((muxOut == MUX_CHANNEL_MEM) && fifoRead)
+                || ((muxIn == MUX_CHANNEL_MEM) && fifoWrite))
+            begin
+                burstBeats <= burstBeats - 1'b1;
+            end
+
             case (state)
             IDLE:
             begin
-                axisDestLast <= 0;
-                axiDestLast <= 0;
-                axisDestValid <= 0;
-
-                axisSourceReady <= 1;
-
                 if (AUTO_LOAD)
                 begin
                     muxIn <= MUX_CHANNEL_INT;
@@ -484,91 +519,19 @@ module FrameStreamingCore #(
                     end
                     else 
                     begin
-                        axisSourceReady <= 0;
                         state <= IDLE;
                     end
                 end
             end
             STREAM:
             begin
-                // Write the next beat when the destination is ready
-                // if the destination is not ready, preload one entry till the output is valid
-                if ((axisDestReady || !axisDestValid) && (counter != 0))
+                if (fifoWrite)
                 begin
-                    // Copy data from the source to the destination
-                    axisDestValid <= axisSourceValid;
-                    axisDestData <= axisSourceData;
-                    axisDestLast <= counter == 1;
-                    axiDestLast <= counter[0 +: $clog2(BEATS_PER_TRANSFER)] == 1; // streams to the axi interface must be partitioned in several sub transfers. This register will signal that.
-
-                    // Enable the data source as long as we have to receive data.
-                    // If the counter is 1 (which means last beat) but we didn't got valid data, keep the source active.
-                    if ((counter != 1) || !axisSourceValid)
-                    begin
-                        axisSourceReady <= 1;
-                    end
-                    else
-                    begin
-                        axisSourceReady <= 0;
-                    end
-
-                    // Valid data signals what we have fetched one beat and decrement the counter
-                    if (axisSourceValid)
-                    begin
-                        counter <= counter - 1;
-                    end
+                    counter <= counter - 1'b1;
                 end
-                else
+                if ((counter == 0) && fifoEmpty && (burstBeats == 0) && !enableAddressChannel)
                 begin
-                    // Wait till new data are received.
-                    // If our destination was not ready, we have to save the data and to disable our data source
-                    if ((counter > 0) && !axisDestReady && axisSourceValid)
-                    begin
-                        axisSourceReady <= 0;
-
-                        axisSourceLastNext <= counter == 1;
-                        axiSourceLastNext <= counter[0 +: $clog2(BEATS_PER_TRANSFER)] == 1;
-                        axisSourceDataNext <= axisSourceData;
-
-                        counter <= counter - 1;
-
-                        // Pause stream till our destination is ready
-                        state <= STREAM_PAUSED;
-                    end
-                end
-
-                // If the counter is zero and we have transfered the last beat, then we can 
-                // go back to idle
-                if ((counter == 0) && axisDestReady)
-                begin
-                    axisDestValid <= 0;
-                    axisSourceReady <= 0;
-                    axisDestLast <= 0;
-
-                    // Synchronize with the address channel
-                    if (!enableAddressChannel)
-                    begin
-                        state <= IDLE;
-                    end
-                end
-            end
-            STREAM_PAUSED:
-            begin
-                if (axisDestReady)
-                begin
-                    // Check if the counter is greater than zero, if so, we still have to fetch data
-                    if (counter > 0)
-                    begin
-                        axisSourceReady <= 1;
-                    end
-
-                    // Output the next data
-                    axisDestData <= axisSourceDataNext;
-                    axisDestLast <= axisSourceLastNext;
-                    axiDestLast <= axiSourceLastNext;
-                    
-                    // Reenable the stream
-                    state <= STREAM;
+                    state <= IDLE;
                 end
             end
             endcase 
