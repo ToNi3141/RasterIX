@@ -28,7 +28,7 @@
 #include "displaylist/DisplayListDoubleBuffer.hpp"
 #include "math/ColorTypes.hpp"
 #include "math/Vec.hpp"
-#include "maxVariantAlternativeSize.hpp"
+#include "maxCommandSize.hpp"
 #include "renderer/IDevice.hpp"
 #include "renderer/commands/TriangleStreamTypes.hpp"
 #include <algorithm>
@@ -108,6 +108,9 @@ public:
     /// @param vertex The new vertex
     /// @return true when the vertex was accepted. False could be a out of memory error.
     bool pushVertex(const VertexParameter& vertex) { return pushVertexImpl(vertex); }
+
+    /// @brief Pushes three vertices which form one triangle (draw mode TRIANGLES) into the renderer
+    bool pushTriangle(const VertexParameter& v0, const VertexParameter& v1, const VertexParameter& v2) { return pushTriangleImpl(v0, v1, v2); }
 
     /// @brief Resets the primitive assembler and other modules to draw a new element
     ///     Must be called before a new element is drawn
@@ -322,7 +325,10 @@ public:
     std::size_t getFramebufferHeight() const { return m_resolutionY; }
 
 private:
-    using DisplayListAssemblerType = displaylist::DisplayListAssembler<RenderConfig::TMU_COUNT, displaylist::DisplayList>;
+    using DisplayListAssemblerType = displaylist::DisplayListAssembler<
+        RenderConfig::TMU_COUNT,
+        displaylist::DisplayList,
+        (RenderConfig::getDisplayLines() > 1)>;
     using TextureManagerType = TextureMemoryManager<RenderConfig>;
     using DisplayListDoubleBufferType = displaylist::DisplayListDoubleBuffer<DisplayListAssemblerType>;
 
@@ -343,7 +349,7 @@ private:
     bool addCommand(const Command& cmd)
     {
         // Keep enough space for a framebuffer command to store the current frame into the framebuffer
-        constexpr std::size_t minFreeSpace = (sizeof(FramebufferCmd) + maxVariantAlternativeSize<CommandVariant>());
+        constexpr std::size_t minFreeSpace = (FramebufferCmd::getCommandMaxSize() + maxCommandSize<CommandVariant>());
         if (m_displayListBuffer.getBack().getFreeSpace() <= minFreeSpace)
         {
             intermediateUpload();
@@ -379,6 +385,18 @@ private:
         }
     }
 
+    bool pushTriangleImpl(const VertexParameter& v0, const VertexParameter& v1, const VertexParameter& v2)
+    {
+        if constexpr (RenderConfig::THREADED_RASTERIZATION)
+        {
+            return pushVertexImpl(v0) && pushVertexImpl(v1) && pushVertexImpl(v2);
+        }
+        else
+        {
+            return m_vertexTransform.pushTriangle(v0, v1, v2);
+        }
+    }
+
     bool setDepthBufferAddress(const uint32_t addr) { return writeReg(DepthBufferAddrReg { addr }); }
     bool setStencilBufferAddress(const uint32_t addr) { return writeReg(StencilBufferAddrReg { addr }); }
     bool writeToTextureConfig(const std::size_t tmu, TmuTextureReg tmuConfig);
@@ -410,16 +428,22 @@ private:
     TextureManagerType m_textureManager;
     Rasterizer m_rasterizer { RenderConfig::ENABLE_ATTRIBUTE_SCALING };
 
-    const std::function<bool(const TransformedTriangle&)> m_drawTriangleLambda = [this](const TransformedTriangle& triangle)
-    { return drawTriangle(triangle); };
-    const std::function<bool(const StencilReg&)> m_setStencilBufferConfigLambda = [this](const StencilReg& stencilConf)
-    { return setStencilBufferConfig(stencilConf); };
+    struct DrawTriangleFunc
+    {
+        Renderer& renderer;
+        bool operator()(const TransformedTriangle& triangle) const { return renderer.drawTriangle(triangle); }
+    };
+    struct SetStencilBufferConfigFunc
+    {
+        Renderer& renderer;
+        bool operator()(const StencilReg& stencilConf) const { return renderer.setStencilBufferConfig(stencilConf); }
+    };
 
     vertextransformer::VertexTransformerData m_vertexCtx {};
-    vertextransformer::VertexTransformerCalc<decltype(m_drawTriangleLambda), decltype(m_setStencilBufferConfigLambda)> m_vertexTransform {
+    vertextransformer::VertexTransformerCalc<DrawTriangleFunc, SetStencilBufferConfigFunc> m_vertexTransform {
         m_vertexCtx,
-        m_drawTriangleLambda,
-        m_setStencilBufferConfigLambda,
+        DrawTriangleFunc { *this },
+        SetStencilBufferConfigFunc { *this },
     };
 
     // Instantiation of the displaylist assemblers

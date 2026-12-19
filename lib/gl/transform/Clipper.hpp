@@ -80,23 +80,22 @@ private:
 
     static OutCode outCode(const Vec4& v)
     {
-        OutCode c = OutCode::OC_NONE;
         const float w = v[3];
+        const bool left = v[0] < -w;
+        const bool right = v[0] > w;
+        const bool bottom = v[1] < -w;
+        const bool top = v[1] > w;
+        const bool near = v[2] < -w;
+        const bool far = v[2] > w;
 
-        if (v[0] < -w)
-            c |= OutCode::OC_LEFT;
-        if (v[0] > w)
-            c |= OutCode::OC_RIGHT;
-        if (v[1] < -w)
-            c |= OutCode::OC_BOTTOM;
-        if (v[1] > w)
-            c |= OutCode::OC_TOP;
-        if (v[2] < -w)
-            c |= OutCode::OC_NEAR;
-        if (v[2] > w)
-            c |= OutCode::OC_FAR;
+        const OutCode leftOc = (left) ? OutCode::OC_LEFT : OutCode::OC_NONE;
+        const OutCode rightOc = (right) ? OutCode::OC_RIGHT : OutCode::OC_NONE;
+        const OutCode bottomOc = (bottom) ? OutCode::OC_BOTTOM : OutCode::OC_NONE;
+        const OutCode topOc = (top) ? OutCode::OC_TOP : OutCode::OC_NONE;
+        const OutCode nearOc = (near) ? OutCode::OC_NEAR : OutCode::OC_NONE;
+        const OutCode farOc = (far) ? OutCode::OC_FAR : OutCode::OC_NONE;
 
-        return c;
+        return static_cast<OutCode>(leftOc | rightOc | bottomOc | topOc | nearOc | farOc);
     }
 
     static float planeDistance(const Vec4& v, const OutCode plane)

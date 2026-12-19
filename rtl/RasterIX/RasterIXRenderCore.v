@@ -33,6 +33,7 @@ module RasterIXRenderCore #(
     parameter ENABLE_MIPMAPPING = 1,
     parameter ENABLE_TEXTURE_FILTERING = 1,
     parameter TMU_MEMORY_WIDTH = 64,
+    parameter TMU_MAX_BEATS_PER_BURST = 16,
     parameter TEXEL_WIDTH = 16,
     parameter TEXTURE_PAGE_SIZE = 2048,
     parameter ENABLE_TEXTURE_CACHE = 0,
@@ -667,6 +668,7 @@ module RasterIXRenderCore #(
             defparam pagedMemoryReaderTmu0.ADDR_WIDTH = ADDR_WIDTH;
             defparam pagedMemoryReaderTmu0.ID_WIDTH = ID_WIDTH;
             defparam pagedMemoryReaderTmu0.PAGE_SIZE = TEXTURE_PAGE_SIZE;
+            defparam pagedMemoryReaderTmu0.MAX_BEATS_PER_BURST = TMU_MAX_BEATS_PER_BURST;
 
             TextureBuffer textureBufferTMU0 (
                 .aclk(aclk),
@@ -818,6 +820,7 @@ module RasterIXRenderCore #(
             defparam pagedMemoryReaderTmu1.ADDR_WIDTH = ADDR_WIDTH;
             defparam pagedMemoryReaderTmu1.ID_WIDTH = ID_WIDTH;
             defparam pagedMemoryReaderTmu1.PAGE_SIZE = TEXTURE_PAGE_SIZE;
+            defparam pagedMemoryReaderTmu1.MAX_BEATS_PER_BURST = TMU_MAX_BEATS_PER_BURST;
             
             TextureBuffer textureBufferTMU1 (
                 .aclk(aclk),

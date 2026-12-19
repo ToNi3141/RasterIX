@@ -27,6 +27,8 @@ module PagedMemoryReader #(
     parameter ADDR_WIDTH = 32,
     // Width of ID signal
     parameter ID_WIDTH = 8,
+    // Maximum number of beats per burst
+    parameter MAX_BEATS_PER_BURST = 16,
 
     // The size of a page in bytes
     parameter PAGE_SIZE = 2048
@@ -67,8 +69,7 @@ module PagedMemoryReader #(
     localparam BYTES_PER_BEAT = DATA_WIDTH / 8;
     localparam LG_BEAT_SIZE = $clog2(BYTES_PER_BEAT);
 
-    
-    localparam BEATS = 16;
+    localparam BEATS = ((PAGE_SIZE / BYTES_PER_BEAT) < MAX_BEATS_PER_BURST) ? (PAGE_SIZE / BYTES_PER_BEAT) : MAX_BEATS_PER_BURST;
 
     localparam INCREMENT = BEATS << LG_BEAT_SIZE;
     initial 

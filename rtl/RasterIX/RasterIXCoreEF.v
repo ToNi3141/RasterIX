@@ -72,6 +72,8 @@ module RasterIXCoreEF #(
     parameter STRB_WIDTH = DATA_WIDTH / 8,
     // Enable coalescing of the memory beats. This can significantly improve the throughput.
     parameter ENABLE_MEMORY_COALESCING = 1,
+    // Maximum number of beats per burst
+    parameter MAX_BEATS_PER_BURST = 16,
 
     // Configures the precision of the float calculations (interpolation of textures, depth, ...)
     // A lower value can significant reduce the logic consumption but can cause visible 
@@ -289,9 +291,15 @@ module RasterIXCoreEF #(
     // If it is set to a lower value, then the functions will start to remove or add new pixels.
     localparam SUB_PIXEL_OFFSET = (COLOR_NUMBER_OF_SUB_PIXEL == FRAMEBUFFER_NUMBER_OF_SUB_PIXELS) ? COLOR_NUMBER_OF_SUB_PIXEL : COLOR_A_POS; 
     
-    localparam NR_OF_COALESCED_BEATS_COLOR = (PIXEL_WIDTH * 16) / DATA_WIDTH;
-    localparam NR_OF_COALESCED_BEATS_DEPTH = (DEPTH_WIDTH * 16) / DATA_WIDTH;
-    localparam NR_OF_COALESCED_BEATS_STENCIL = (8 * 16) / DATA_WIDTH;
+    // Only 64 beats per burst making sence in the coalesced case, because the internal fifos
+    // can maximum contain 64 entries, means in bigger burst cases the coalescer does not gain anything.
+    // It just then waits for the timeout (which costs performance) and clamps to 64 beats.
+    localparam MAX_COALESCED_BEATS = (MAX_BEATS_PER_BURST < 64) ? MAX_BEATS_PER_BURST : 64;
+    localparam NR_OF_COALESCED_BEATS_COLOR = (PIXEL_WIDTH * MAX_BEATS_PER_BURST) / DATA_WIDTH;
+    localparam NR_OF_COALESCED_BEATS_DEPTH = (DEPTH_WIDTH * MAX_BEATS_PER_BURST) / DATA_WIDTH;
+    localparam NR_OF_COALESCED_BEATS_STENCIL = (8 * MAX_BEATS_PER_BURST) / DATA_WIDTH;
+    
+    localparam TMU_MAX_BEATS_PER_BURST = MAX_BEATS_PER_BURST;
 
     `ReduceVec(ColorBufferReduceVec, COLOR_SUB_PIXEL_WIDTH, COLOR_NUMBER_OF_SUB_PIXEL, SUB_PIXEL_OFFSET, COLOR_NUMBER_OF_SUB_PIXEL, FRAMEBUFFER_NUMBER_OF_SUB_PIXELS)
     `ReduceVec(ColorBufferReduceMask, 1, COLOR_NUMBER_OF_SUB_PIXEL, SUB_PIXEL_OFFSET, COLOR_NUMBER_OF_SUB_PIXEL, FRAMEBUFFER_NUMBER_OF_SUB_PIXELS) 
@@ -680,6 +688,7 @@ module RasterIXCoreEF #(
         .ENABLE_TEXTURE_FILTERING(ENABLE_TEXTURE_FILTERING),
         .ENABLE_FOG(ENABLE_FOG),
         .TMU_MEMORY_WIDTH(DATA_WIDTH),
+        .TMU_MAX_BEATS_PER_BURST(TMU_MAX_BEATS_PER_BURST),
         .TEXTURE_PAGE_SIZE(TEXTURE_PAGE_SIZE),
         .ENABLE_READ_FIFO(1),
         .READ_FIFO_SIZE(6), // Decouples the read channel from the internal pipeline

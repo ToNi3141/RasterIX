@@ -76,6 +76,8 @@ module RasterIXCoreIF #(
     localparam AXI_BYTE_WIDTH = 8,
     // Memory strobe width
     parameter STRB_WIDTH = DATA_WIDTH / AXI_BYTE_WIDTH,
+    // Maximum number of beats per burst
+    parameter MAX_BEATS_PER_BURST = 16,
 
     // Configures the precision of the float calculations (interpolation of textures, depth, ...)
     // A lower value can significant reduce the logic consumption but can cause visible 
@@ -543,6 +545,7 @@ module RasterIXCoreIF #(
         .ENABLE_FOG(ENABLE_FOG),
         .LINE_MODE(1),
         .TMU_MEMORY_WIDTH(DATA_WIDTH),
+        .TMU_MAX_BEATS_PER_BURST(MAX_BEATS_PER_BURST),
         .TEXTURE_PAGE_SIZE(TEXTURE_PAGE_SIZE),
         .ENABLE_READ_FIFO(1), // Requires read FIFOs because the internal RAM does not have flow control
         .RASTERIZER_FLOAT_PRECISION(RASTERIZER_FLOAT_PRECISION),
